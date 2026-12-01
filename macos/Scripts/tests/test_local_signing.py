@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,21 @@ def checked(*args):
     if result.returncode:
         raise AssertionError(result.stdout + result.stderr)
     return result
+
+
+def keychain_search_list():
+    entries = []
+    for line in checked("security", "list-keychains", "-d", "user").stdout.splitlines():
+        entry = line.strip()
+        if entry.startswith('"') and entry.endswith('"'):
+            entry = entry[1:-1]
+        if entry:
+            entries.append(entry)
+    return entries
+
+
+def restore_keychain_search_list(entries):
+    checked("security", "list-keychains", "-d", "user", "-s", *entries)
 
 
 def copy_script(root):
@@ -91,6 +107,7 @@ class LocalSigningTests(unittest.TestCase):
             cls.library = cls.root / "library"
             checked("lipo", "-create", *executables, "-output", cls.helper)
             checked("lipo", "-create", *libraries, "-output", cls.library)
+            cls.resolve_codesign_search_list()
         except BaseException:
             run("security", "delete-keychain", str(cls.keychain))
             cls.temporary.cleanup()
@@ -102,6 +119,46 @@ class LocalSigningTests(unittest.TestCase):
         cls.temporary.cleanup()
         if result.returncode:
             raise AssertionError("删除测试钥匙串失败：" + result.stderr)
+
+    @classmethod
+    def resolve_codesign_search_list(cls):
+        # macOS 26 的 codesign 即使收到 --keychain，也只从用户钥匙串搜索列表解析身份。
+        # 先做一次真实签名探针确认本机行为；只有探针确实失败时才临时加入测试钥匙串，
+        # 并用类清理恢复原列表，避免在正常系统上改动用户搜索列表。
+        probe = cls.root / "codesign-probe"
+        shutil.copy2(cls.helper, probe)
+        command = (
+            "codesign", "--force", "--sign", cls.fingerprint,
+            "--keychain", str(cls.keychain), "--timestamp=none",
+            "--identifier", "org.example.lianzhou-signing-probe", str(probe),
+        )
+        result = run(*command)
+        if result.returncode == 0:
+            return
+        probe_error = result.stdout + result.stderr
+        if "no identity found" not in result.stderr:
+            raise AssertionError("codesign 签名探针失败：" + probe_error)
+        original = keychain_search_list()
+        if not original:
+            raise AssertionError(
+                "codesign 找不到临时身份，且用户钥匙串搜索列表为空，无法安全地临时加入："
+                + probe_error
+            )
+        if str(cls.keychain) not in original:
+            checked("security", "list-keychains", "-d", "user", "-s",
+                    str(cls.keychain), *original)
+            cls.addClassCleanup(restore_keychain_search_list, original)
+            print(
+                "codesign 探针报错后已把临时钥匙串加入用户搜索列表："
+                + probe_error.strip(),
+                file=sys.stderr,
+            )
+        result = run(*command)
+        if result.returncode:
+            raise AssertionError(
+                "临时钥匙串加入搜索列表后 codesign 仍找不到身份；搜索列表："
+                + " ".join(original) + "\n" + result.stdout + result.stderr
+            )
 
     def setUp(self):
         self.temporary_case = tempfile.TemporaryDirectory(dir=self.root)
