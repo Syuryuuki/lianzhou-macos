@@ -13,8 +13,7 @@ struct AuthenticationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Image(systemName: "lock.shield")
-                    .foregroundStyle(Color(nsColor: .systemBlue))
+                AppIconView(size: 20)
                 Text("需要额外验证")
                     .font(.headline)
             }
