@@ -50,7 +50,6 @@ final class AppState: ObservableObject {
     @Published private(set) var isChangingProxy = false
     @Published private(set) var isQuitting = false
     @Published private(set) var isCheckingUpdates = false
-    @Published private(set) var coreVersion: String?
     @Published private(set) var updateSummary: String?
     @Published private(set) var availableAppUpdate: UpdateChecker.AvailableUpdate?
 
@@ -443,55 +442,38 @@ final class AppState: ObservableObject {
                 updateTask = nil
                 finishTerminationIfPossible()
             }
-            async let versions = updateChecker.check(installedAppVersion: appVersion)
-            coreVersion = try? await utilities.version()
-            let remote = await versions
+            let update = await updateChecker.check(installedAppVersion: appVersion)
             guard !Task.isCancelled else { return }
 
-            var updates: [String] = []
-            let appMessage: String
-            switch remote.app {
+            switch update {
             case .available(let release):
                 availableAppUpdate = release
                 let releaseName = "\(Self.displayName) \(release.version)"
-                updates.append(releaseName)
-                appMessage = "\(releaseName) 可下载。"
-            case .upToDate:
-                appMessage = "连舟已是当前可用的最新版本。"
-            case .noCompatibleRelease:
-                appMessage = "GitHub Releases 暂无适用于这台 Mac 的安装包。"
-            case .accessDenied:
-                appMessage = "暂时无法访问连舟的 GitHub 发行页。"
-            case .rateLimited:
-                appMessage = "GitHub 暂时限制了请求次数，请稍后再试。"
-            case .invalidInstalledVersion:
-                appMessage = "无法识别这份连舟的版本号。请从 GitHub Releases 下载试用包。"
-            case .unavailable:
-                appMessage = "暂时无法从 GitHub 检查连舟更新，请稍后再试。"
-            }
+                updateSummary = "\(releaseName) 可下载。"
 
-            var messages = [appMessage]
-            if let latest = remote.core, let coreVersion {
-                if coreVersion.compare(latest, options: .numeric) == .orderedAscending {
-                    updates.append("zju-connect \(latest)")
-                    messages.append("上游已发布 zju-connect \(latest)。连舟安装包附带经过验证的核心版本。")
-                }
-            } else {
-                messages.append("暂时无法检查内置核心版本。")
-            }
-            updateSummary = messages.joined(separator: "\n")
-            if !manually, !updates.isEmpty, !isQuitting, notice == nil, session.prompt == nil {
-                let summary = updates.joined(separator: "、")
-                var notification = Notice(title: "有新版本", message: summary)
+                guard !manually, !isQuitting, notice == nil, session.prompt == nil else { return }
                 if canInstallAvailableAppUpdate {
-                    let message = session.isActive ? "\(summary)\n安装时会断开当前 VPN，连舟随后会重新打开。" : summary
-                    notification = Notice(title: "有新版本", message: message, actionTitle: "查看并安装更新…",
-                                          action: { [weak self] in self?.installAvailableAppUpdate() })
-                } else if let release = availableAppUpdate {
-                    notification.actionTitle = "从 GitHub 下载 DMG"
-                    notification.action = { _ = NSWorkspace.shared.open(release.downloadURL) }
+                    let message = session.isActive
+                        ? "\(releaseName)\n安装时会断开当前 VPN，连舟随后会重新打开。"
+                        : releaseName
+                    notice = Notice(title: "有新版本", message: message, actionTitle: "查看并安装更新…",
+                                    action: { [weak self] in self?.installAvailableAppUpdate() })
+                } else {
+                    notice = Notice(title: "有新版本", message: releaseName, actionTitle: "从 GitHub 下载 DMG",
+                                    action: { _ = NSWorkspace.shared.open(release.downloadURL) })
                 }
-                notice = notification
+            case .upToDate:
+                updateSummary = "连舟已是当前可用的最新版本。"
+            case .noCompatibleRelease:
+                updateSummary = "GitHub Releases 暂无适用于这台 Mac 的安装包。"
+            case .accessDenied:
+                updateSummary = "暂时无法访问连舟的 GitHub 发行页。"
+            case .rateLimited:
+                updateSummary = "GitHub 暂时限制了请求次数，请稍后再试。"
+            case .invalidInstalledVersion:
+                updateSummary = "无法识别这份连舟的版本号。请从 GitHub Releases 下载试用包。"
+            case .unavailable:
+                updateSummary = "暂时无法从 GitHub 检查连舟更新，请稍后再试。"
             }
         }
     }

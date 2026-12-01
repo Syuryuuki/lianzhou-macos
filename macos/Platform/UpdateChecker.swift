@@ -42,11 +42,6 @@ struct UpdateChecker: Sendable {
         case unavailable
     }
 
-    struct LatestVersions: Equatable, Sendable {
-        let app: ApplicationUpdate
-        let core: String?
-    }
-
     static let applicationRepository = "Syuryuuki/lianzhou-macos"
     static let coreRepository = "Mythologyli/zju-connect"
     static let maximumResponseBytes = 1024 * 1024
@@ -118,14 +113,8 @@ struct UpdateChecker: Sendable {
         self.architecture = architecture
     }
 
-    func check(installedAppVersion: String) async -> LatestVersions {
-        async let app = applicationUpdate(installedVersion: installedAppVersion)
-        async let core = latestCoreVersion()
-        return await LatestVersions(app: app, core: core)
-    }
-
-    private func applicationUpdate(installedVersion: String) async -> ApplicationUpdate {
-        guard let installed = ReleaseVersion(installedVersion) else { return .invalidInstalledVersion }
+    func check(installedAppVersion: String) async -> ApplicationUpdate {
+        guard let installed = ReleaseVersion(installedAppVersion) else { return .invalidInstalledVersion }
 
         var newest: (version: ReleaseVersion, downloadURL: URL, appcastURL: URL?)?
         var page = 1
@@ -168,19 +157,6 @@ struct UpdateChecker: Sendable {
         } catch {
             return .unavailable
         }
-    }
-
-    private func latestCoreVersion() async -> String? {
-        guard let (data, response) = try? await fetch("\(Self.coreRepository)/releases/latest"),
-              response.statusCode == 200 else { return nil }
-        return Self.latestVersion(from: data)
-    }
-
-    static func latestVersion(from data: Data) -> String? {
-        struct Tag: Decodable { let tag_name: String }
-        guard let release = try? JSONDecoder().decode(Tag.self, from: data) else { return nil }
-        let tag = Self.normalizedTag(release.tag_name)
-        return tag.isEmpty ? nil : tag
     }
 
     private static func normalizedTag(_ tag: String) -> String {
