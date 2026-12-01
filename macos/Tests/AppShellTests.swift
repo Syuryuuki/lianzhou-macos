@@ -33,7 +33,7 @@ final class AppShellTests: XCTestCase {
     }
 
     @MainActor
-    func testStatusIconPairsSingleClickEventsWithinSystemInterval() async throws {
+    func testStatusIconOpensMenuOnRightClickAndPairsSeparateLeftClicks() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         var menuOpenCount = 0
@@ -42,25 +42,50 @@ final class AppShellTests: XCTestCase {
         let openMenu = { menuOpenCount += 1 }
         let interval = NSEvent.doubleClickInterval
 
-        func click(at timestamp: TimeInterval, type: NSEvent.EventType = .leftMouseDown) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: timestamp,
+        func click(at timestamp: TimeInterval, type: NSEvent.EventType = .leftMouseDown,
+                   flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: flags, timestamp: timestamp,
                                             windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
 
+        // 真实单击只记录时间戳，不弹菜单；超过系统双击间隔后也不会补弹。
         controller.handleClick(try click(at: 1), openMenu: openMenu)
         XCTAssertEqual(menuOpenCount, 0)
-        controller.handleClick(try click(at: 1 + interval / 2), openMenu: openMenu)
-        XCTAssertEqual(windowOpenCount, 1)
+        XCTAssertEqual(windowOpenCount, 0)
         try await Task.sleep(for: .seconds(interval) + .milliseconds(50))
         XCTAssertEqual(menuOpenCount, 0)
+        XCTAssertEqual(windowOpenCount, 0)
 
-        controller.handleClick(try click(at: 3), openMenu: openMenu)
-        controller.handleClick(try click(at: 3 + interval + 0.1), openMenu: openMenu)
+        // 触控板可能分别送达两个 clickCount=1 事件，按系统间隔配对后只打开一次主窗口。
+        let pairStart = 2 + interval
+        controller.handleClick(try click(at: pairStart), openMenu: openMenu)
+        controller.handleClick(try click(at: pairStart + interval / 2), openMenu: openMenu)
         XCTAssertEqual(windowOpenCount, 1)
-        try await eventually { menuOpenCount == 1 }
+        XCTAssertEqual(menuOpenCount, 0)
+        try await Task.sleep(for: .seconds(interval) + .milliseconds(50))
+        XCTAssertEqual(windowOpenCount, 1)
+        XCTAssertEqual(menuOpenCount, 0)
 
-        controller.handleClick(try click(at: 5, type: .rightMouseDown), openMenu: openMenu)
-        XCTAssertEqual(menuOpenCount, 2)
+        // 右键立即弹菜单，并中断右击前左击的配对。
+        let rightStart = pairStart + interval + 2
+        controller.handleClick(try click(at: rightStart), openMenu: openMenu)
+        XCTAssertEqual(menuOpenCount, 0)
+        controller.handleClick(try click(at: rightStart + interval / 2, type: .rightMouseDown), openMenu: openMenu)
+        XCTAssertEqual(menuOpenCount, 1)
+        XCTAssertEqual(windowOpenCount, 1)
+
+        // 右击后的左击不会回配到右击前的第一击，只作为新一次单击。
+        let leftAfterRight = rightStart + interval / 2 + 0.01
+        controller.handleClick(try click(at: leftAfterRight), openMenu: openMenu)
+        XCTAssertEqual(menuOpenCount, 1)
+        XCTAssertEqual(windowOpenCount, 1)
+
+        // Ctrl+左击、nil 和其他事件都不弹菜单。
+        let otherStart = leftAfterRight + interval + 1
+        controller.handleClick(try click(at: otherStart, flags: .control), openMenu: openMenu)
+        controller.handleClick(nil, openMenu: openMenu)
+        controller.handleClick(try click(at: otherStart + 0.01, type: .rightMouseUp), openMenu: openMenu)
+        XCTAssertEqual(menuOpenCount, 1)
         XCTAssertEqual(windowOpenCount, 1)
     }
 

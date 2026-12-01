@@ -10,7 +10,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let profileEntry = NSMenuItem(title: "切换配置", action: nil, keyEquivalent: "")
     private let profileMenu = NSMenu()
     private let showWindowHandler: () -> Void
-    private var pendingMenu: (timestamp: TimeInterval, task: Task<Void, Never>)?
+    private var lastLeftClick: TimeInterval?
 
     init(app: AppState, showWindow: @escaping () -> Void) {
         self.app = app
@@ -47,31 +47,25 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
-    func handleClick(_ event: NSEvent?, openMenu: @escaping () -> Void) {
-        let firstClick = pendingMenu
-        firstClick?.task.cancel()
-        pendingMenu = nil
+    func handleClick(_ event: NSEvent?, openMenu: () -> Void) {
+        guard let event else { return }
 
-        guard let event, event.type == .leftMouseDown || event.type == .leftMouseUp,
-              !event.modifierFlags.contains(.control) else {
+        if event.type == .rightMouseDown {
+            lastLeftClick = nil
             openMenu()
             return
         }
+
+        guard event.type == .leftMouseDown || event.type == .leftMouseUp else { return }
 
         let interval = NSEvent.doubleClickInterval
-        // 两次触控板点按可能分别送达，按系统双击间隔配对。
-        if let firstClick, (0...interval).contains(event.timestamp - firstClick.timestamp) {
+        // 两次触控板点按可能分别送达为 clickCount=1，按系统双击间隔配对。
+        if let firstClick = lastLeftClick, (0...interval).contains(event.timestamp - firstClick) {
+            lastLeftClick = nil
             showWindowHandler()
-            return
+        } else {
+            lastLeftClick = event.timestamp
         }
-
-        let task = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(interval)) } catch { return }
-            guard !Task.isCancelled, let self else { return }
-            pendingMenu = nil
-            openMenu()
-        }
-        pendingMenu = (event.timestamp, task)
     }
 
     func refresh() {
