@@ -58,6 +58,7 @@ final class AppState: ObservableObject {
 
     private let utilities = CoreUtilities()
     private let updateChecker = UpdateChecker()
+    private let updateInstaller = AppUpdateInstaller()
     private var stateObservation: AnyCancellable?
     private var scratchDirectory: URL?
     private var scratchIdentity: [String]?
@@ -427,12 +428,16 @@ final class AppState: ObservableObject {
         perform("更新登录项失败") { try loginItem.setEnabled(enabled) }
     }
 
+    var canInstallAvailableAppUpdate: Bool {
+        availableAppUpdate?.appcastURL != nil && updateInstaller.hasPublicKey
+    }
+
     func checkUpdates(manually: Bool = true) {
         guard !isCheckingUpdates, !isQuitting else { return }
         isCheckingUpdates = true
         updateSummary = nil
         availableAppUpdate = nil
-        updateTask = Task {
+        updateTask = Task { [self] in
             defer {
                 isCheckingUpdates = false
                 updateTask = nil
@@ -476,12 +481,31 @@ final class AppState: ObservableObject {
             }
             updateSummary = messages.joined(separator: "\n")
             if !manually, !updates.isEmpty, !isQuitting, notice == nil, session.prompt == nil {
-                var notification = Notice(title: "有新版本", message: updates.joined(separator: "、"))
-                if let release = availableAppUpdate {
+                let summary = updates.joined(separator: "、")
+                var notification = Notice(title: "有新版本", message: summary)
+                if canInstallAvailableAppUpdate {
+                    let message = session.isActive ? "\(summary)\n安装时会断开当前 VPN，连舟随后会重新打开。" : summary
+                    notification = Notice(title: "有新版本", message: message, actionTitle: "查看并安装更新…",
+                                          action: { [weak self] in self?.installAvailableAppUpdate() })
+                } else if let release = availableAppUpdate {
                     notification.actionTitle = "从 GitHub 下载 DMG"
                     notification.action = { _ = NSWorkspace.shared.open(release.downloadURL) }
                 }
                 notice = notification
+            }
+        }
+    }
+
+    func installAvailableAppUpdate() {
+        guard !isQuitting, canInstallAvailableAppUpdate, let release = availableAppUpdate else { return }
+        do {
+            try updateInstaller.install(release)
+        } catch {
+            // 按钮动作会先关闭提示，下一轮再展示错误，避免被 SwiftUI 的 alert 复位覆盖。
+            let message = error.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.notice = Notice(title: "无法开始安装更新", message: message)
+                self?.showWindow?()
             }
         }
     }

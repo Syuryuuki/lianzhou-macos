@@ -1,7 +1,8 @@
 #!/bin/bash
 # Audit a macOS .app bundle for the native release gates:
 #   - every file is listed; symlinks are counted, never followed
-#   - every Mach-O is thin arm64 with a minimum macOS version <= --max-minos
+#   - Mach-O files are thin arm64 except for Sparkle's upstream universal binaries;
+#     ARM slices must support --max-minos
 #   - every Mach-O dependency resolves inside the bundle or Apple system paths
 #   - no Qt framework, dylib, plugin, qt.conf, WebEngine helper or Qt translation
 #   - the pinned zju-connect core exists once, is executable and (with --lock)
@@ -199,7 +200,7 @@ macho_archs() {
 }
 
 macho_minos() {
-    vtool -show-build "$1" 2>/dev/null | awk '
+    vtool -show-build "$@" 2>/dev/null | awk '
         $1 == "minos" { print $2; exit }
         $1 == "version" { version = $2 }
         END { if (version != "") print version }
@@ -207,7 +208,7 @@ macho_minos() {
 }
 
 macho_sdk() {
-    vtool -show-build "$1" 2>/dev/null | awk '$1 == "sdk" { print $2; exit }'
+    vtool -show-build "$@" 2>/dev/null | awk '$1 == "sdk" { print $2; exit }'
 }
 
 qtenv_path_check() {
@@ -385,15 +386,22 @@ audit_macho() {
     local archs minos sdk dep dep_lines
     MACHOS=$((MACHOS + 1))
     archs="$(macho_archs "$file")"
-    minos="$(macho_minos "$file")"
-    sdk="$(macho_sdk "$file")"
+    # 保留 Sparkle 发布的辅助进程切片和签名，按实际运行的 arm64 切片检查系统版本。
+    if [[ "$rel" == Contents/Frameworks/Sparkle.framework/* &&
+          ( "$archs" == 'x86_64 arm64' || "$archs" == 'arm64 x86_64' ) ]]; then
+        minos="$(macho_minos -arch arm64 "$file")"
+        sdk="$(macho_sdk -arch arm64 "$file")"
+    else
+        minos="$(macho_minos "$file")"
+        sdk="$(macho_sdk "$file")"
+        if [ "$archs" != "arm64" ]; then
+            issue "Mach-O is not a thin arm64 binary: $rel (archs: ${archs:-unknown})"
+        fi
+    fi
 
     emit "macho: $rel"
     emit "  archs: ${archs:-unknown} minOS: ${minos:-unknown} sdk: ${sdk:-unknown}"
 
-    if [ "$archs" != "arm64" ]; then
-        issue "Mach-O is not a thin arm64 binary: $rel (archs: ${archs:-unknown})"
-    fi
     if [ -z "$minos" ]; then
         issue "cannot determine the minimum macOS version of: $rel"
     elif [ -n "$MAX_MINOS" ] && version_gt "$minos" "$MAX_MINOS"; then

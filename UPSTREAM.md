@@ -12,6 +12,10 @@
 
 zju-connect 由 Mythologyli 等上游贡献者维护，采用 GNU AGPL v3。当前制包脚本使用上游的 `v1.3.1` arm64 核心，按 `CoreBinary.lock.json` 校验后入包并签名。[固定版本源码](https://github.com/Mythologyli/zju-connect/tree/v1.3.1) · [AGPL v3 全文](https://github.com/Mythologyli/zju-connect/blob/v1.3.1/LICENSE)
 
+## 应用内更新
+
+连舟通过 Swift Package Manager 集成 Sparkle 2.10.1。App 的 `Contents/Resources/Sparkle-LICENSE.txt` 收录 Sparkle 及其内嵌组件的许可与版权声明。[Sparkle 源码](https://github.com/sparkle-project/Sparkle/tree/2.10.1) · [许可证全文](macos/Licenses/Sparkle-LICENSE.txt)
+
 ## 获取与安装包对应的源码
 
 1. 打开下载 DMG 的同一 GitHub 发行页，下载 `Source code (zip)` 或 `Source code (tar.gz)`。归档对应发行标签，包含 `macos/README.md` 的构建步骤与 `macos/Scripts/` 中的制包脚本。[连舟发行页](https://github.com/Syuryuuki/lianzhou-macos/releases)

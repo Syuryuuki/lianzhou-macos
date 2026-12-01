@@ -1,4 +1,4 @@
-// Shared native preview settings. The build uses only system frameworks.
+// 连舟 Debug 和 Release 的共享构建设置。
 ARCHS = arm64
 MACOSX_DEPLOYMENT_TARGET = 13.0
 SDKROOT = macosx
@@ -9,6 +9,9 @@ SWIFT_STRICT_CONCURRENCY = complete
 MARKETING_VERSION = 0.1.1
 CURRENT_PROJECT_VERSION = 4
 LIANZHOU_RELEASE_VERSION = $(MARKETING_VERSION)
+
+// 更新校验公钥由打包环境注入；仓库内不存放生产密钥，默认留空。
+LIANZHOU_UPDATE_PUBLIC_KEY =
 
 CLANG_ENABLE_MODULES = YES
 ENABLE_USER_SCRIPT_SANDBOXING = YES

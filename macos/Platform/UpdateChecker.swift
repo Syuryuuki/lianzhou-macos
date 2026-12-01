@@ -4,6 +4,14 @@ struct UpdateChecker: Sendable {
     struct AvailableUpdate: Equatable, Sendable {
         let version: String
         let downloadURL: URL
+        /// 同一候选发行版随包上传的 appcast；缺失时只提供 DMG 手动下载。
+        let appcastURL: URL?
+
+        init(version: String, downloadURL: URL, appcastURL: URL? = nil) {
+            self.version = version
+            self.downloadURL = downloadURL
+            self.appcastURL = appcastURL
+        }
     }
 
     enum ApplicationUpdate: Equatable, Sendable {
@@ -24,6 +32,30 @@ struct UpdateChecker: Sendable {
     static let applicationRepository = "Syuryuuki/lianzhou-macos"
     static let coreRepository = "Mythologyli/zju-connect"
     static let maximumResponseBytes = 1024 * 1024
+
+    /// 只接受同一公开仓库发行版上传的资产：https、无凭据、无查询参数，路径精确匹配 tag 与文件名。
+    static func isAllowedReleaseAssetURL(_ url: URL, tag: String, assetName: String) -> Bool {
+        guard let parts = trustedComponents(of: url) else { return false }
+        return parts.path == "/\(applicationRepository)/releases/download/\(tag)/\(assetName)"
+    }
+
+    /// 复核 appcast 地址形如同一仓库某个发行版的 appcast.xml；安装前再确认一次。
+    static func isAllowedAppcastURL(_ url: URL) -> Bool {
+        guard let parts = trustedComponents(of: url) else { return false }
+        let prefix = "/\(applicationRepository)/releases/download/"
+        let suffix = "/appcast.xml"
+        guard parts.path.hasPrefix(prefix), parts.path.hasSuffix(suffix) else { return false }
+        let tag = parts.path.dropFirst(prefix.count).dropLast(suffix.count)
+        return ReleaseVersion(String(tag)) != nil
+    }
+
+    private static func trustedComponents(of url: URL) -> URLComponents? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.host == "github.com", parts.port == nil,
+              parts.user == nil, parts.password == nil, parts.query == nil,
+              parts.fragment == nil else { return nil }
+        return parts
+    }
 
     static func installedAppVersion(in bundle: Bundle = .main) -> String {
         for key in ["LianzhouReleaseVersion", "CFBundleShortVersionString"] {
@@ -53,7 +85,7 @@ struct UpdateChecker: Sendable {
     private func applicationUpdate(installedVersion: String) async -> ApplicationUpdate {
         guard let installed = ReleaseVersion(installedVersion) else { return .invalidInstalledVersion }
 
-        var newest: (version: ReleaseVersion, url: URL)?
+        var newest: (version: ReleaseVersion, downloadURL: URL, appcastURL: URL?)?
         var page = 1
         do {
             while !Task.isCancelled {
@@ -76,7 +108,8 @@ struct UpdateChecker: Sendable {
                           installed.isPrerelease || (!release.prerelease && !version.isPrerelease),
                           newest.map({ $0.version < version }) ?? true,
                           let url = release.macOSDownloadURL else { continue }
-                    newest = (version, url)
+                    // appcast 只取当前候选发行版自己的上传资产，缺失时仍可按 DMG 手动下载。
+                    newest = (version, url, release.appcastURL)
                 }
                 // 按页码查询固定的 GitHub API 路径。
                 guard response.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true else { break }
@@ -85,7 +118,8 @@ struct UpdateChecker: Sendable {
             guard !Task.isCancelled else { return .unavailable }
             guard let newest else { return .noCompatibleRelease }
             guard installed < newest.version else { return .upToDate }
-            return .available(AvailableUpdate(version: newest.version.text, downloadURL: newest.url))
+            return .available(AvailableUpdate(version: newest.version.text, downloadURL: newest.downloadURL,
+                                              appcastURL: newest.appcastURL))
         } catch {
             return .unavailable
         }
@@ -134,15 +168,21 @@ struct UpdateChecker: Sendable {
         let assets: [Asset]
 
         var macOSDownloadURL: URL? {
+            assetURL { $0.hasSuffix("-macos-arm64.dmg") }
+        }
+
+        var appcastURL: URL? {
+            assetURL { $0 == "appcast.xml" }
+        }
+
+        private func assetURL(matching matches: (String) -> Bool) -> URL? {
             assets.first { asset in
-                guard asset.state == "uploaded", asset.name.hasSuffix("-macos-arm64.dmg"),
-                      !asset.name.contains("/"),
-                      let parts = URLComponents(url: asset.browser_download_url, resolvingAgainstBaseURL: false),
-                      parts.scheme == "https", parts.host == "github.com", parts.port == nil,
-                      parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else {
+                guard asset.state == "uploaded", !asset.name.contains("/"), matches(asset.name) else {
                     return false
                 }
-                return parts.path == "/\(UpdateChecker.applicationRepository)/releases/download/\(tag_name)/\(asset.name)"
+                return UpdateChecker.isAllowedReleaseAssetURL(
+                    asset.browser_download_url, tag: tag_name, assetName: asset.name
+                )
             }?.browser_download_url
         }
     }

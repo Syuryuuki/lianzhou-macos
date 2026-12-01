@@ -629,17 +629,129 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(invalid.app, .invalidInstalledVersion)
     }
 
+    func testAvailableUpdateCarriesUploadedAppcastOfSelectedRelease() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let repository = UpdateChecker.applicationRepository
+        let releases = try JSONSerialization.data(withJSONObject: [
+            release("v0.1.1", extraAssets: [appcastAsset(tag: "v0.1.1")])
+        ])
+        StubURLProtocol.handler = { _ in (200, releases, [:]) }
+
+        let versions = await makeChecker().check(installedAppVersion: "0.1.0")
+        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.1") }
+        XCTAssertEqual(update.version, "0.1.1")
+        XCTAssertEqual(
+            update.appcastURL,
+            URL(string: "https://github.com/\(repository)/releases/download/v0.1.1/appcast.xml")
+        )
+        XCTAssertEqual(
+            update.downloadURL,
+            URL(string: "https://github.com/\(repository)/releases/download/v0.1.1/Lianzhou-0.1.1-macos-arm64.dmg")
+        )
+    }
+
+    func testAvailableUpdateWithoutAppcastFallsBackToDMG() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let releases = try JSONSerialization.data(withJSONObject: [release("v0.1.1")])
+        StubURLProtocol.handler = { _ in (200, releases, [:]) }
+
+        let versions = await makeChecker().check(installedAppVersion: "0.1.0")
+        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.1") }
+        XCTAssertNil(update.appcastURL)
+        XCTAssertFalse(update.downloadURL.absoluteString.isEmpty)
+    }
+
+    func testAvailableUpdateIgnoresInvalidAppcastAssets() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let repository = UpdateChecker.applicationRepository
+        let invalidAssets: [[String: Any]] = [
+            appcastAsset(tag: "v0.1.1", host: "example.invalid"),
+            appcastAsset(tag: "v0.1.1", state: "new"),
+            appcastAsset(tag: "v0.1.0"),
+            ["name": "appcast.xml", "state": "uploaded",
+             "browser_download_url": "http://github.com/\(repository)/releases/download/v0.1.1/appcast.xml"],
+            ["name": "appcast.xml", "state": "uploaded",
+             "browser_download_url": "https://github.com/\(repository)/releases/download/v0.1.1/appcast.xml?download=1"],
+            ["name": "appcast.sig", "state": "uploaded",
+             "browser_download_url": "https://github.com/\(repository)/releases/download/v0.1.1/appcast.sig"]
+        ]
+        let releases = try JSONSerialization.data(withJSONObject: [
+            release("v0.1.1", extraAssets: invalidAssets)
+        ])
+        StubURLProtocol.handler = { _ in (200, releases, [:]) }
+
+        let versions = await makeChecker().check(installedAppVersion: "0.1.0")
+        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.1") }
+        XCTAssertNil(update.appcastURL, "非法或非当前发行版的 appcast 必须回退到 DMG")
+        XCTAssertEqual(
+            update.downloadURL,
+            URL(string: "https://github.com/\(repository)/releases/download/v0.1.1/Lianzhou-0.1.1-macos-arm64.dmg")
+        )
+    }
+
+    func testAvailableUpdateDoesNotBorrowAppcastFromAnotherRelease() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let repository = UpdateChecker.applicationRepository
+        let releases = try JSONSerialization.data(withJSONObject: [
+            release("v0.1.1", extraAssets: [appcastAsset(tag: "v0.1.1")]),
+            release("v0.1.2")
+        ])
+        StubURLProtocol.handler = { _ in (200, releases, [:]) }
+
+        let versions = await makeChecker().check(installedAppVersion: "0.1.0")
+        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.2") }
+        XCTAssertEqual(update.version, "0.1.2")
+        XCTAssertNil(update.appcastURL, "不能借用其他发行版的 appcast")
+        XCTAssertEqual(
+            update.downloadURL,
+            URL(string: "https://github.com/\(repository)/releases/download/v0.1.2/Lianzhou-0.1.2-macos-arm64.dmg")
+        )
+    }
+
+    func testAppcastURLValidationRequiresExactGitHubReleaseAsset() throws {
+        let repository = UpdateChecker.applicationRepository
+        let allowed = URL(string: "https://github.com/\(repository)/releases/download/v0.1.1/appcast.xml")
+        XCTAssertEqual(UpdateChecker.isAllowedAppcastURL(try XCTUnwrap(allowed)), true)
+        let rejected = [
+            "http://github.com/\(repository)/releases/download/v0.1.1/appcast.xml",
+            "https://example.invalid/\(repository)/releases/download/v0.1.1/appcast.xml",
+            "https://github.com/\(repository)/releases/download/v0.1.1/appcast.sig",
+            "https://github.com/\(repository)/releases/download/v0.1.1/appcast.xml?download=1",
+            "https://github.com/\(repository)/releases/download/v0.1.1/appcast.xml#fragment",
+            "https://github.com/another/repo/releases/download/v0.1.1/appcast.xml",
+            "https://github.com/\(repository)/releases/download/v0.1.1/extra/appcast.xml",
+            "https://user@github.com/\(repository)/releases/download/v0.1.1/appcast.xml",
+            "https://github.com:443/\(repository)/releases/download/v0.1.1/appcast.xml",
+            "https://github.com/\(repository)/releases/download//appcast.xml"
+        ]
+        for raw in rejected {
+            XCTAssertFalse(UpdateChecker.isAllowedAppcastURL(try XCTUnwrap(URL(string: raw))), raw)
+        }
+    }
+
+    private func appcastAsset(
+        tag: String, host: String = "github.com", state: String = "uploaded"
+    ) -> [String: Any] {
+        [
+            "name": "appcast.xml", "state": state,
+            "browser_download_url": "https://\(host)/\(UpdateChecker.applicationRepository)/releases/download/\(tag)/appcast.xml"
+        ]
+    }
+
     private func release(
         _ tag: String, draft: Bool = false, assetSuffix: String = "-macos-arm64.dmg",
-        host: String = "github.com", state: String = "uploaded"
+        host: String = "github.com", state: String = "uploaded",
+        extraAssets: [[String: Any]] = []
     ) -> [String: Any] {
         let name = "Lianzhou-\(tag.dropFirst())\(assetSuffix)"
+        var assets: [[String: Any]] = [[
+            "name": name, "state": state,
+            "browser_download_url": "https://\(host)/\(UpdateChecker.applicationRepository)/releases/download/\(tag)/\(name)"
+        ]]
+        assets.append(contentsOf: extraAssets)
         return [
             "tag_name": tag, "draft": draft, "prerelease": tag.contains("-"),
-            "assets": [[
-                "name": name, "state": state,
-                "browser_download_url": "https://\(host)/\(UpdateChecker.applicationRepository)/releases/download/\(tag)/\(name)"
-            ]]
+            "assets": assets
         ]
     }
 
@@ -648,6 +760,69 @@ final class UpdateCheckerTests: XCTestCase {
         configuration.protocolClasses = [StubURLProtocol.self]
         configuration.timeoutIntervalForRequest = 2
         return UpdateChecker(session: URLSession(configuration: configuration))
+    }
+}
+
+final class AppUpdateInstallerTests: XCTestCase {
+    func testInstallerOnlyAcceptsBase64EncodedEd25519Key() {
+        XCTAssertTrue(AppUpdateInstaller.isEd25519PublicKey(Data(repeating: 7, count: 32).base64EncodedString()))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey(nil))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey(42))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey(""))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey("not base64!"))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey(Data(repeating: 7, count: 31).base64EncodedString()))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey(Data(repeating: 7, count: 33).base64EncodedString()))
+        XCTAssertFalse(AppUpdateInstaller.isEd25519PublicKey(Data(repeating: 7, count: 32)), "公钥必须是字符串")
+    }
+
+    @MainActor
+    func testInstallerRejectsMissingAndUntrustedAppcastBeforeStarting() throws {
+        let repository = UpdateChecker.applicationRepository
+        let downloadURL = try XCTUnwrap(URL(
+            string: "https://github.com/\(repository)/releases/download/v0.1.1/Lianzhou-0.1.1-macos-arm64.dmg"
+        ))
+        let installer = AppUpdateInstaller()
+
+        let missing = UpdateChecker.AvailableUpdate(version: "0.1.1", downloadURL: downloadURL)
+        XCTAssertThrowsError(try installer.install(missing)) { error in
+            XCTAssertEqual(error as? AppUpdateInstaller.InstallError,
+                           AppUpdateInstaller.InstallError.missingAppcast)
+        }
+
+        let untrustedURL = try XCTUnwrap(URL(string: "https://example.invalid/appcast.xml"))
+        let untrusted = UpdateChecker.AvailableUpdate(
+            version: "0.1.1", downloadURL: downloadURL, appcastURL: untrustedURL
+        )
+        XCTAssertThrowsError(try installer.install(untrusted)) { error in
+            XCTAssertEqual(error as? AppUpdateInstaller.InstallError, .untrustedAppcast)
+        }
+
+        let otherReleaseURL = try XCTUnwrap(URL(
+            string: "https://github.com/\(repository)/releases/download/v0.1.2/appcast.xml"
+        ))
+        let otherRelease = UpdateChecker.AvailableUpdate(
+            version: "0.1.1", downloadURL: downloadURL, appcastURL: otherReleaseURL
+        )
+        XCTAssertThrowsError(try installer.install(otherRelease)) { error in
+            XCTAssertEqual(error as? AppUpdateInstaller.InstallError, .untrustedAppcast)
+        }
+    }
+
+    @MainActor
+    func testInstallerRequiresEmbeddedPublicKey() throws {
+        let installer = AppUpdateInstaller(bundle: Bundle(for: Self.self))
+        let releaseURL = try XCTUnwrap(URL(
+            string: "https://github.com/\(UpdateChecker.applicationRepository)/releases/download/v0.1.2/"
+        ))
+        let update = UpdateChecker.AvailableUpdate(
+            version: "0.1.2",
+            downloadURL: releaseURL.appendingPathComponent("Lianzhou-0.1.2-macos-arm64.dmg"),
+            appcastURL: releaseURL.appendingPathComponent("appcast.xml")
+        )
+        XCTAssertFalse(installer.hasPublicKey)
+        XCTAssertThrowsError(try installer.install(update)) { error in
+            XCTAssertEqual(error as? AppUpdateInstaller.InstallError, .invalidPublicKey)
+        }
     }
 }
 

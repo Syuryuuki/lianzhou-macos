@@ -57,6 +57,9 @@
 		C10000000000000000000036 /* MenuBarIconConnected.pdf in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000036 /* MenuBarIconConnected.pdf */; };
 		C10000000000000000000037 /* MenuBarIconConnecting.pdf in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000037 /* MenuBarIconConnecting.pdf */; };
 		C10000000000000000000038 /* MenuBarIconWarning.pdf in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000038 /* MenuBarIconWarning.pdf */; };
+		C10000000000000000000039 /* AppUpdateInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000039 /* AppUpdateInstaller.swift */; };
+		C1000000000000000000003A /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = E10000000000000000000001 /* Sparkle */; };
+		C1000000000000000000003B /* Sparkle-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003B /* Sparkle-LICENSE.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -124,6 +127,8 @@
 		B10000000000000000000036 /* MenuBarIconConnected.pdf */ = {isa = PBXFileReference; lastKnownFileType = image.pdf; path = MenuBarIconConnected.pdf; sourceTree = "<group>"; };
 		B10000000000000000000037 /* MenuBarIconConnecting.pdf */ = {isa = PBXFileReference; lastKnownFileType = image.pdf; path = MenuBarIconConnecting.pdf; sourceTree = "<group>"; };
 		B10000000000000000000038 /* MenuBarIconWarning.pdf */ = {isa = PBXFileReference; lastKnownFileType = image.pdf; path = MenuBarIconWarning.pdf; sourceTree = "<group>"; };
+		B10000000000000000000039 /* AppUpdateInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateInstaller.swift; sourceTree = "<group>"; };
+		B1000000000000000000003B /* Sparkle-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Licenses/Sparkle-LICENSE.txt"; sourceTree = "<group>"; };
 		A10000000000000000000012 /* EZ4Connect.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EZ4Connect.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000013 /* EZ4ConnectTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EZ4ConnectTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -133,6 +138,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C1000000000000000000003A /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -160,6 +166,7 @@
 				B10000000000000000000030 /* LICENSE */,
 				B10000000000000000000031 /* UPSTREAM.md */,
 				B10000000000000000000032 /* zju-connect-AGPL-3.0.txt */,
+				B1000000000000000000003B /* Sparkle-LICENSE.txt */,
 				B10000000000000000000033 /* CoreBinary.lock.json */,
 				A10000000000000000000003 /* Products */,
 			);
@@ -231,6 +238,7 @@
 				B10000000000000000000021 /* NetworkMonitor.swift */,
 				B10000000000000000000022 /* SystemProxyBackend.swift */,
 				B10000000000000000000023 /* UpdateChecker.swift */,
+				B10000000000000000000039 /* AppUpdateInstaller.swift */,
 			);
 			path = Platform;
 			sourceTree = "<group>";
@@ -312,6 +320,9 @@
 			dependencies = (
 			);
 			name = EZ4Connect;
+			packageProductDependencies = (
+				E10000000000000000000001 /* Sparkle */,
+			);
 			productName = EZ4Connect;
 			productReference = A10000000000000000000012 /* EZ4Connect.app */;
 			productType = "com.apple.product-type.application";
@@ -362,6 +373,9 @@
 				Base,
 			);
 			mainGroup = A10000000000000000000002;
+			packageReferences = (
+				D10000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */,
+			);
 			productRefGroup = A10000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -380,6 +394,7 @@
 				C10000000000000000000030 /* LICENSE in Resources */,
 				C10000000000000000000031 /* UPSTREAM.md in Resources */,
 				C10000000000000000000032 /* zju-connect-AGPL-3.0.txt in Resources */,
+				C1000000000000000000003B /* Sparkle-LICENSE.txt in Resources */,
 				C10000000000000000000033 /* CoreBinary.lock.json in Resources */,
 				C10000000000000000000034 /* AppIcon.icns in Resources */,
 				C10000000000000000000035 /* MenuBarIcon.pdf in Resources */,
@@ -434,6 +449,7 @@
 				C10000000000000000000025 /* LegacyINIImporter.swift in Sources */,
 				C10000000000000000000026 /* ProfileStore.swift in Sources */,
 				C10000000000000000000027 /* ProxyJournal.swift in Sources */,
+				C10000000000000000000039 /* AppUpdateInstaller.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -582,6 +598,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		D10000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		E10000000000000000000001 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D10000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A10000000000000000000001 /* Project object */;
 }

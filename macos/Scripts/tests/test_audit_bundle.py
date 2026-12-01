@@ -165,6 +165,26 @@ class AuditBundleTests(unittest.TestCase):
         self.assertIn("core: Contents/MacOS/zju-connect", result.stdout)
         self.assertIn("lockCheck: sha256=", result.stdout)
 
+    def test_allows_universal_sparkle_framework_and_checks_the_arm64_slice(self):
+        app, lock, _ = self.build_app()
+        framework = app / "Contents/Frameworks/Sparkle.framework"
+        framework.mkdir(parents=True)
+        executable = framework / "Autoupdate"
+        source = self.root / "main.c"
+        slices = [self.root / "sparkle-x86", self.root / "sparkle-arm"]
+        result = compile_macho(source, slices[0], arch="x86_64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        for minos, expected in [("13.0", 0), ("14.0", 1)]:
+            with self.subTest(minos=minos):
+                result = compile_macho(source, slices[1], minos=minos)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(executable)], check=True)
+                result = run_tool("--app", str(app), "--lock", str(lock))
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected != 0:
+                    self.assertIn("minimum macOS 14.0 is newer than --max-minos 13.0", result.stdout)
+
     def test_reports_missing_core(self):
         app, lock, core = self.build_app()
         core.unlink()

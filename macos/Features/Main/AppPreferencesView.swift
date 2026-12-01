@@ -29,7 +29,7 @@ struct AppPreferencesView: View {
                         Button("打开登录项设置", action: loginItem.openSettings)
                     }
                 }
-                Section("版本") {
+                Section {
                     LabeledContent(AppState.displayName, value: app.appVersion)
                     if let version = app.coreVersion {
                         LabeledContent("zju-connect", value: version)
@@ -43,8 +43,21 @@ struct AppPreferencesView: View {
                         Text(summary).foregroundStyle(.secondary)
                     }
                     if let release = app.availableAppUpdate {
-                        Link("从 GitHub 下载 DMG", destination: release.downloadURL)
-                            .buttonStyle(.borderedProminent)
+                        HStack(spacing: 12) {
+                            if app.canInstallAvailableAppUpdate {
+                                Button("下载并安装更新…") {
+                                    // 先关闭偏好页，避免模态窗口阻塞更新时的退出请求。
+                                    onClose()
+                                    app.installAvailableAppUpdate()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(app.isQuitting)
+                                Link("手动下载 DMG", destination: release.downloadURL)
+                            } else {
+                                Link("从 GitHub 下载 DMG", destination: release.downloadURL)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
                     }
                     if let url = URL(string: "https://github.com/\(UpdateChecker.applicationRepository)") {
                         Link("项目主页", destination: url)
@@ -52,6 +65,12 @@ struct AppPreferencesView: View {
                     }
                     if let url = URL(string: "https://github.com/\(UpdateChecker.coreRepository)/releases") {
                         Link("核心发行版", destination: url)
+                    }
+                } header: {
+                    Text("版本")
+                } footer: {
+                    if app.canInstallAvailableAppUpdate {
+                        Text("安装时会断开 VPN，连舟随后会重新打开。")
                     }
                 }
             }
