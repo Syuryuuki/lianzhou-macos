@@ -1,6 +1,8 @@
 # 连舟
 
-连舟是面向 Apple Silicon Mac 的原生 Swift VPN 客户端，通过 zju-connect 连接 EasyConnect 和 aTrust VPN。应用部署目标为 macOS 13，当前提供预览版源码和本地制包步骤。[使用与构建说明](macos/README.md) · [GitHub Releases](https://github.com/Syuryuuki/lianzhou-macos/releases)
+连舟是面向 Apple Silicon Mac 的原生 Swift VPN 客户端，通过 zju-connect 连接 EasyConnect 和 aTrust VPN。应用部署目标为 macOS 13。
+
+**[下载最新版 DMG](https://github.com/Syuryuuki/lianzhou-macos/releases/latest)** · [使用与构建说明](macos/README.md)
 
 - 左侧管理连接配置，右侧查看状态、本地代理地址和连接日志。
 - 在主窗口直接调整换网重连、连接失败时自动重试和定时保活。
