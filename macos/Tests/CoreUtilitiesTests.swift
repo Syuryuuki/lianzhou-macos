@@ -542,21 +542,6 @@ private final class FakeLoginItemService: LoginItemService {
 }
 
 final class UpdateCheckerTests: XCTestCase {
-    func testLatestVersionParsingNormalizesTags() {
-        XCTAssertEqual(
-            UpdateChecker.latestVersion(from: Data(#"{"tag_name":"v1.2.3"}"#.utf8)),
-            "1.2.3"
-        )
-        XCTAssertEqual(
-            UpdateChecker.latestVersion(from: Data(#"{"tag_name":" 1.2.3 "}"#.utf8)),
-            "1.2.3"
-        )
-        XCTAssertNil(UpdateChecker.latestVersion(from: Data(#"{"tag_name":""}"#.utf8)))
-        XCTAssertNil(UpdateChecker.latestVersion(from: Data(#"{"name":"no tag"}"#.utf8)))
-        XCTAssertNil(UpdateChecker.latestVersion(from: Data("not-json".utf8)))
-        XCTAssertNil(UpdateChecker.latestVersion(from: Data(#"[{"tag_name":"v1.2.3"}]"#.utf8)))
-    }
-
     func testSelectsCompatibleReleaseAcrossPagesUsingPublicAPI() async throws {
         defer { StubURLProtocol.handler = nil }
         let firstPage = try JSONSerialization.data(withJSONObject: [
@@ -579,24 +564,22 @@ final class UpdateCheckerTests: XCTestCase {
                     return (200, nextPage, [:])
                 }
                 return (200, firstPage, ["Link": #"<https://example.invalid/>; rel="next""#])
-            case "/repos/Mythologyli/zju-connect/releases/latest":
-                return (200, Data(#"{"tag_name":"v1.3.1"}"#.utf8), [:])
             default:
+                XCTFail("只应请求应用发行 API：\(request.url?.path ?? "")")
                 return (500, Data(), [:])
             }
         }
         let checker = makeChecker(architecture: .arm64)
         let newer = await checker.check(installedAppVersion: "0.1.0-preview.1")
         let expectedURL = try XCTUnwrap(URL(string: "https://github.com/\(repository)/releases/download/v0.1.0-preview.10/Lianzhou-0.1.0-preview.10-macos-arm64.dmg"))
-        XCTAssertEqual(newer.app, .available(.init(
+        XCTAssertEqual(newer, .available(.init(
             version: "0.1.0-preview.10", downloadURL: expectedURL, architecture: .arm64
         )))
-        XCTAssertEqual(newer.core, "1.3.1")
 
         let same = await checker.check(installedAppVersion: "0.1.0-preview.10")
-        XCTAssertEqual(same.app, .upToDate)
+        XCTAssertEqual(same, .upToDate)
         let stable = await checker.check(installedAppVersion: "0.1.0")
-        XCTAssertEqual(stable.app, .noCompatibleRelease)
+        XCTAssertEqual(stable, .noCompatibleRelease)
     }
 
     func testStableReleaseReplacesPreviewOfSameVersion() async throws {
@@ -604,7 +587,7 @@ final class UpdateCheckerTests: XCTestCase {
         let releases = try JSONSerialization.data(withJSONObject: [release("v0.1.0-preview.11"), release("v0.1.0")])
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
         let versions = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.1.0-preview.10")
-        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.0 正式版") }
+        guard case .available(let update) = versions else { return XCTFail("应找到 0.1.0 正式版") }
         XCTAssertEqual(update.version, "0.1.0")
     }
 
@@ -622,13 +605,13 @@ final class UpdateCheckerTests: XCTestCase {
         for (status, headers, expected) in errors {
             StubURLProtocol.handler = { _ in (status, Data("<html>".utf8), headers) }
             let versions = await checker.check(installedAppVersion: "0.1.0-preview.1")
-            XCTAssertEqual(versions, UpdateChecker.LatestVersions(app: expected, core: nil))
+            XCTAssertEqual(versions, expected)
         }
         StubURLProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
         let offline = await checker.check(installedAppVersion: "0.1.0-preview.1")
-        XCTAssertEqual(offline, UpdateChecker.LatestVersions(app: .unavailable, core: nil))
+        XCTAssertEqual(offline, .unavailable)
         let invalid = await checker.check(installedAppVersion: "$(LIANZHOU_RELEASE_VERSION)")
-        XCTAssertEqual(invalid.app, .invalidInstalledVersion)
+        XCTAssertEqual(invalid, .invalidInstalledVersion)
     }
 
     func testAvailableUpdateCarriesUploadedAppcastOfSelectedRelease() async throws {
@@ -640,7 +623,7 @@ final class UpdateCheckerTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
 
         let versions = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.1.0")
-        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.1") }
+        guard case .available(let update) = versions else { return XCTFail("应找到 0.1.1") }
         XCTAssertEqual(update.version, "0.1.1")
         XCTAssertEqual(
             update.appcastURL,
@@ -658,7 +641,7 @@ final class UpdateCheckerTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
 
         let versions = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.1.0")
-        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.1") }
+        guard case .available(let update) = versions else { return XCTFail("应找到 0.1.1") }
         XCTAssertNil(update.appcastURL)
         XCTAssertEqual(update.architecture, .arm64)
         XCTAssertFalse(update.downloadURL.absoluteString.isEmpty)
@@ -685,7 +668,7 @@ final class UpdateCheckerTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
 
         let versions = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.1.0")
-        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.1") }
+        guard case .available(let update) = versions else { return XCTFail("应找到 0.1.1") }
         XCTAssertNil(update.appcastURL, "非法、非当前架构或非当前发行版的 appcast 必须回退到 DMG")
         XCTAssertEqual(
             update.downloadURL,
@@ -703,7 +686,7 @@ final class UpdateCheckerTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
 
         let versions = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.1.0")
-        guard case .available(let update) = versions.app else { return XCTFail("应找到 0.1.2") }
+        guard case .available(let update) = versions else { return XCTFail("应找到 0.1.2") }
         XCTAssertEqual(update.version, "0.1.2")
         XCTAssertNil(update.appcastURL, "不能借用其他发行版的 appcast")
         XCTAssertEqual(
@@ -752,7 +735,7 @@ final class UpdateCheckerTests: XCTestCase {
         for architecture in UpdateChecker.Architecture.allCases {
             let versions = await makeChecker(architecture: architecture)
                 .check(installedAppVersion: "0.1.0")
-            guard case .available(let update) = versions.app else {
+            guard case .available(let update) = versions else {
                 return XCTFail("\(architecture.rawValue) 应找到 0.1.1")
             }
             XCTAssertEqual(update.architecture, architecture)
@@ -779,7 +762,7 @@ final class UpdateCheckerTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
 
         let versions = await makeChecker(architecture: .x86_64).check(installedAppVersion: "0.1.0")
-        guard case .available(let update) = versions.app else { return XCTFail("x86_64 应找到 0.1.1") }
+        guard case .available(let update) = versions else { return XCTFail("x86_64 应找到 0.1.1") }
         XCTAssertEqual(update.architecture, .x86_64)
         XCTAssertNil(update.appcastURL, "不能借用 arm64 的 appcast")
         XCTAssertEqual(
@@ -800,9 +783,9 @@ final class UpdateCheckerTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, releases, [:]) }
 
         let x86 = await makeChecker(architecture: .x86_64).check(installedAppVersion: "0.1.0")
-        XCTAssertEqual(x86.app, .noCompatibleRelease, "只有 arm64 包或文件名不符时不能给 x86_64 选包")
+        XCTAssertEqual(x86, .noCompatibleRelease, "只有 arm64 包或文件名不符时不能给 x86_64 选包")
         let arm64 = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.1.0")
-        guard case .available(let update) = arm64.app else { return XCTFail("arm64 应找到 0.1.1") }
+        guard case .available(let update) = arm64 else { return XCTFail("arm64 应找到 0.1.1") }
         XCTAssertEqual(update.architecture, .arm64)
         XCTAssertNil(update.appcastURL, "没有 arm64 的 appcast 时只允许手动下载")
     }
