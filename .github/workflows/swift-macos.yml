@@ -1,0 +1,65 @@
+name: Swift macOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/swift-macos.yml'
+      - 'LICENSE'
+      - 'UPSTREAM.md'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/swift-macos.yml'
+      - 'LICENSE'
+      - 'UPSTREAM.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-arm64:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Run packaging script tests
+        run: python3 -I -B -m unittest discover -s macos/Scripts/tests -p 'test_*.py' -v
+
+      - name: Check native build inputs
+        run: >-
+          bash macos/Scripts/audit-bundle.sh
+          --project macos/EZ4Connect.xcodeproj
+          --workflow .github/workflows/swift-macos.yml
+
+      - name: Test native app
+        run: >-
+          xcodebuild test
+          -project macos/EZ4Connect.xcodeproj
+          -scheme EZ4Connect
+          -configuration Debug
+          -destination 'platform=macOS,arch=arm64'
+          -derivedDataPath build/native-preview
+
+      - name: Build Release
+        run: >-
+          xcodebuild build
+          -project macos/EZ4Connect.xcodeproj
+          -scheme EZ4Connect
+          -configuration Release
+          -destination 'platform=macOS,arch=arm64'
+          -derivedDataPath build/native-preview
+          CODE_SIGNING_ALLOWED=NO

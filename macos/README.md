@@ -1,0 +1,62 @@
+# 连舟
+
+连舟是面向 Apple Silicon Mac 的原生 Swift 预览版，主窗口用 SwiftUI，窗口生命周期和菜单栏用 AppKit。可通过界面导入旧版 EZ4Connect 的连接配置。应用部署目标为 macOS 13，最低系统版本仍需实机验证。
+
+在主窗口左侧点击「新建配置」或切换已保存的配置。右侧显示 VPN 状态、本地代理地址和本次运行中的连接日志，可直接开关所选配置的「切换网络后重连」「连接失败时自动重试」和「定时保活」。点击「编辑配置」，可按「基本」「网络」「高级」设置服务器、认证、代理和 DNS。自动重试间隔和保活 URL 可在「高级」调整。登录信息可按需存入 macOS 钥匙串。左下角的「应用偏好」提供静默启动、登录项和版本检查。
+
+点击左下角的「导入旧配置」可预览和导入旧配置。可以选择旧配置目录或单个 INI，选择是否记住登录信息及复制设备授信数据。导入后若需要自动连接、系统代理或登录项，请在新版里分别设置。账号密码默认传给核心进程的环境，能检查该进程环境的本机用户可能看到这些信息。
+
+预览包目前用于普通代理模式。TUN 仍待隔离真机验证。系统代理的授权与实际写入也待隔离验收，预览包默认只供检查恢复入口和状态。
+
+## aTrust 网页登录
+
+在 aTrust 的认证类型中选择 `cas` 或 `httpsOauth2`。账号密码可留空。登录页默认采用核心提供的地址，也可配置 HTTPS 地址或以 `/` 开头的同站路径。勾选在钥匙串中记住登录信息后，新版会保存自定义地址。网页完成后，点击「提交登录结果」，VPN 核心会验证结果并继续连接。浏览会话和登录结果仅用于当前认证。
+
+CAS 和 OAuth2 已通过本机 HTTPS 模拟测试。不同单位的真实统一认证服务仍需分别联调。使用普通账号密码的 VPN 继续按原流程连接。
+
+## 从 GitHub 检查更新
+
+在「应用偏好 → 版本」点「检查更新」。连舟匿名读取公开的 GitHub 发行数据。试用版会检查新版试用包和正式包。发现新版时，点「从 GitHub 下载 DMG」，用浏览器下载 Apple Silicon 安装盘。[连舟发行页](https://github.com/Syuryuuki/lianzhou-macos/releases)
+
+## 在仓库根目录构建和测试
+
+```bash
+OUT="$PWD/build/native-preview"
+xcodebuild -project macos/EZ4Connect.xcodeproj -scheme EZ4Connect \
+  -destination 'platform=macOS,arch=arm64' -configuration Debug \
+  -derivedDataPath "$OUT" test
+xcodebuild -project macos/EZ4Connect.xcodeproj -scheme EZ4Connect \
+  -destination 'platform=macOS,arch=arm64' -configuration Release \
+  -derivedDataPath "$OUT" CODE_SIGNING_ALLOWED=NO build
+```
+
+测试离线运行，不需要真实 VPN 核心、服务器或账号。测试目标使用的 XCTest 需要 macOS 14 或更新版本；App 的部署目标仍是 macOS 13。Release 产物为 `build/native-preview/Build/Products/Release/EZ4Connect.app`；只构建不等于制作了可分发安装包。
+
+## 用固定核心制作本地试用包
+
+默认的应用更新版本由 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION` 生成，例如 `0.1.0-preview.1` 对应标签 `v0.1.0-preview.1`。构建新版试用包时提高 `CURRENT_PROJECT_VERSION`，或通过 `LIANZHOU_RELEASE_VERSION` 指定 tag 去掉 `v` 后的版本号。正式版使用 `LIANZHOU_RELEASE_VERSION=0.1.0` 这样的参数。上传前核对 App 的 `LianzhouReleaseVersion`，并将 DMG 命名为 `Lianzhou-<版本>-macos-arm64.dmg`。
+
+从 `CoreBinary.lock.json` 对应的上游发布下载并校验压缩包，再解压到独立临时目录。把 `CORE` 指向已解压的 `zju-connect` 可执行文件。只在构建目录里的新 `.app` 上操作，不写入 `/Applications`：
+
+```bash
+APP="$PWD/build/native-preview/Build/Products/Release/EZ4Connect.app"
+bash macos/Scripts/stage-core.sh --lock macos/CoreBinary.lock.json --core "$CORE" --app "$APP"
+bash macos/Scripts/audit-bundle.sh --app "$APP" --lock macos/CoreBinary.lock.json \
+  --project macos/EZ4Connect.xcodeproj --workflow .github/workflows/swift-macos.yml --max-minos 13.0
+codesign --force --sign - "$APP/Contents/MacOS/zju-connect"
+codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
+DMG="$PWD/build/native-preview/EZ4Connect-native-arm64.dmg"
+bash macos/Scripts/make-dmg.sh --app "$APP" --out "$DMG" --verify
+```
+
+先放入核心，再签内层核心和外层 `.app`。以上步骤制作本地签名的试用包。通过 Developer ID 正式分发时，使用 Apple 公证并在最低支持的系统上验证安装。试连前请断开占用同一组代理端口的旧客户端。账号只在本地窗口输入。
+
+## 看包体大小
+
+```bash
+python3 -I macos/Scripts/measure-bundle.py --app "$APP" --dmg "$DMG" \
+  --signing-stage adhoc --compression UDZO --out "$OUT/measure-bundle.json"
+```
+
+报告会列出 App、核心、扣除核心后的客户端和 DMG 的大小。给命令加上 `--baseline` 及旧包报告的路径，就能比较同一核心、架构、签名阶段和压缩方式下的体积。

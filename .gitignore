@@ -1,0 +1,32 @@
+# 构建产物与开发工具
+/build/
+/DerivedData/
+/Deliverables/
+/_codeql_detected_source_root
+*.app/
+*.dmg
+*.xcresult/
+*.dSYM/
+xcuserdata/
+*.xcuserstate
+__pycache__/
+*.pyc
+.DS_Store
+/.omc/
+/.claude/
+/.idea/
+/.vscode/
+
+# 本机运行数据与凭据
+/profiles/
+/backups/
+/logs/
+config.ini
+state.ini
+*.log
+.env
+.env.*
+*.p12
+*.pfx
+*.key
+*.pem

@@ -1,0 +1,247 @@
+import AppKit
+import XCTest
+@testable import EZ4Connect
+
+final class AppShellTests: XCTestCase {
+    func testSecondInstanceWaitsForApplicationLockToRelease() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var first = try AppInstance.acquire(in: directory)
+        XCTAssertNotNil(first)
+        XCTAssertNil(try AppInstance.acquire(in: directory))
+        first = nil
+        XCTAssertNotNil(try AppInstance.acquire(in: directory))
+    }
+
+    func testStatusPresentationDescribesEveryConnectionState() {
+        let expectations: [(ConnectionState, String, ConnectionStatusTone)] = [
+            (.disconnected, "未连接", .secondary),
+            (.starting, "正在连接…", .active),
+            (.running, "已连接", .success),
+            (.stopping, "正在断开…", .active),
+            (.reconnecting, "等待重连…", .active),
+            (.interrupted, "连接已中断", .failure),
+            (.failed, "连接失败", .failure),
+        ]
+
+        for (state, title, tone) in expectations {
+            let presentation = ConnectionStatusPresentation(state: state)
+            XCTAssertEqual(presentation.title, title)
+            XCTAssertEqual(presentation.tone, tone)
+            XCTAssertFalse(presentation.symbolName.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testStatusIconPairsSingleClickEventsWithinSystemInterval() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var menuOpenCount = 0
+        var windowOpenCount = 0
+        let controller = StatusItemController(app: AppState(directory: directory)) { windowOpenCount += 1 }
+        let openMenu = { menuOpenCount += 1 }
+        let interval = NSEvent.doubleClickInterval
+
+        func click(at timestamp: TimeInterval, type: NSEvent.EventType = .leftMouseDown) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: timestamp,
+                                            windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+
+        controller.handleClick(try click(at: 1), openMenu: openMenu)
+        XCTAssertEqual(menuOpenCount, 0)
+        controller.handleClick(try click(at: 1 + interval / 2), openMenu: openMenu)
+        XCTAssertEqual(windowOpenCount, 1)
+        try await Task.sleep(for: .seconds(interval) + .milliseconds(50))
+        XCTAssertEqual(menuOpenCount, 0)
+
+        controller.handleClick(try click(at: 3), openMenu: openMenu)
+        controller.handleClick(try click(at: 3 + interval + 0.1), openMenu: openMenu)
+        XCTAssertEqual(windowOpenCount, 1)
+        try await eventually { menuOpenCount == 1 }
+
+        controller.handleClick(try click(at: 5, type: .rightMouseDown), openMenu: openMenu)
+        XCTAssertEqual(menuOpenCount, 2)
+        XCTAssertEqual(windowOpenCount, 1)
+    }
+
+    @MainActor
+    func testLogsAndStateStayWithTheProfileThatProducedThem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = try FakeCore(#"""
+        printf 'first-profile-only-line\n' >&2
+        exit 1
+        """#)
+        defer { fake.remove() }
+        let session = ConnectionSession(coreURL: fake.url)
+        defer { session.disconnect() }
+        let store = ProfileStore(
+            directory: root.appendingPathComponent("store", isDirectory: true),
+            keychain: FakeKeychain()
+        )
+        let app = AppState(
+            directory: root.appendingPathComponent("app", isDirectory: true),
+            session: session,
+            store: store
+        )
+
+        app.profile = fixtureProfile()
+        app.profile.username = "offline-user"
+        app.profile.password = "{{SECRET_vk6b2mdv}}"
+        app.profileName = "甲"
+        XCTAssertTrue(app.saveProfile())
+        let firstID = try XCTUnwrap(app.profileID)
+
+        app.connect()
+        try await eventually { app.selectedConnectionState == .failed }
+        let firstLogs = app.selectedLogs
+        XCTAssertTrue(firstLogs.contains { $0.contains("first-profile-only-line") })
+        let firstError = try XCTUnwrap(app.selectedConnectionError)
+
+        app.newProfile()
+        XCTAssertEqual(app.selectedConnectionState, .disconnected)
+        XCTAssertTrue(app.selectedLogs.isEmpty)
+        XCTAssertNil(app.selectedConnectionError)
+
+        app.chooseProfile(firstID)
+        XCTAssertEqual(app.selectedConnectionState, .failed)
+        XCTAssertEqual(app.selectedLogs, firstLogs)
+        XCTAssertEqual(app.selectedConnectionError, firstError)
+
+        app.clearSelectedLogs()
+        XCTAssertTrue(app.selectedLogs.isEmpty)
+        XCTAssertEqual(app.selectedConnectionState, .failed)
+    }
+
+    @MainActor
+    func testFirstSaveKeepsDraftLogsAndSaveAsStartsEmpty() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = try FakeCore(#"""
+        printf 'draft-only-line\n' >&2
+        exit 1
+        """#)
+        defer { fake.remove() }
+        let session = ConnectionSession(coreURL: fake.url)
+        defer { session.disconnect() }
+        let store = ProfileStore(
+            directory: root.appendingPathComponent("store", isDirectory: true),
+            keychain: FakeKeychain()
+        )
+        let app = AppState(
+            directory: root.appendingPathComponent("app", isDirectory: true),
+            session: session,
+            store: store
+        )
+
+        app.profile = fixtureProfile()
+        app.profile.username = "draft-user"
+        app.profile.password = "{{SECRET_wwm4kr3g}}"
+        app.profileName = "草稿"
+
+        app.connect()
+        try await eventually { app.selectedConnectionState == .failed }
+        let logs = app.selectedLogs
+        XCTAssertTrue(logs.contains { $0.contains("draft-only-line") })
+
+        XCTAssertTrue(app.saveProfile())
+        let savedID = try XCTUnwrap(app.profileID)
+        XCTAssertEqual(app.selectedConnectionState, .failed)
+        XCTAssertEqual(app.selectedLogs, logs)
+
+        let draft = AppState.Draft(profile: app.profile, rememberCredentials: app.rememberCredentials)
+        XCTAssertTrue(app.saveProfile(name: "副本", copy: draft))
+        let copyID = try XCTUnwrap(app.profileID)
+        XCTAssertNotEqual(copyID, savedID)
+        XCTAssertEqual(app.selectedConnectionState, .disconnected)
+        XCTAssertTrue(app.selectedLogs.isEmpty)
+        XCTAssertNil(app.selectedConnectionError)
+
+        app.chooseProfile(savedID)
+        XCTAssertEqual(app.selectedConnectionState, .failed)
+        XCTAssertEqual(app.selectedLogs, logs)
+
+        app.deleteProfile(savedID)
+        XCTAssertNotEqual(app.profileID, savedID)
+        XCTAssertEqual(app.selectedConnectionState, .disconnected)
+        XCTAssertTrue(app.selectedLogs.isEmpty)
+    }
+
+    @MainActor
+    func testConnectionOptionsSavePerProfileWithoutPersistingDraftEdits() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProfileStore(
+            directory: root.appendingPathComponent("store", isDirectory: true),
+            keychain: FakeKeychain()
+        )
+        let app = AppState(directory: root.appendingPathComponent("app", isDirectory: true), store: store)
+
+        app.profile = fixtureProfile()
+        app.profile.behavior.keepAliveURL = "https://keepalive.example.invalid"
+        app.profile.behavior.updateBestNodesInterval = 42
+        app.profile.behavior.autoDetectInterface = true
+        app.profileName = "甲"
+        XCTAssertTrue(app.saveProfile())
+        let firstID = try XCTUnwrap(app.profileID)
+        let firstBaseline = try store.load(firstID)
+
+        // 草稿上的开关只改内存值，不写索引。
+        app.newProfile()
+        app.profile = fixtureProfile()
+        app.profileName = "乙"
+        app.setConnectionOption(\.networkReconnect, value: true)
+        XCTAssertTrue(app.profile.networkReconnect)
+        XCTAssertEqual(store.profiles.count, 1)
+        app.setConnectionOption(\.networkReconnect, value: false)
+        XCTAssertTrue(app.saveProfile())
+        let secondID = try XCTUnwrap(app.profileID)
+        XCTAssertNotEqual(firstID, secondID)
+
+        // 两个重连开关和两份配置互不影响。
+        app.chooseProfile(firstID)
+        app.setConnectionOption(\.networkReconnect, value: true)
+        XCTAssertTrue(app.profile.networkReconnect)
+        XCTAssertFalse(app.profile.autoReconnect)
+
+        app.chooseProfile(secondID)
+        XCTAssertFalse(app.profile.networkReconnect)
+        app.setConnectionOption(\.autoReconnect, value: true)
+        XCTAssertTrue(app.profile.autoReconnect)
+        XCTAssertFalse(app.profile.networkReconnect)
+
+        // 快速开关只写对应布尔值，不保存当前界面上未保存的名称和服务器草稿。
+        app.chooseProfile(firstID)
+        app.profile.server = "unsaved.example.invalid"
+        app.profileName = "未保存"
+        app.setConnectionOption(\.autoReconnect, value: true)
+        app.setConnectionOption(\.behavior.disableKeepAlive, value: true)
+        XCTAssertTrue(app.profile.networkReconnect)
+        XCTAssertTrue(app.profile.autoReconnect)
+        XCTAssertTrue(app.profile.behavior.disableKeepAlive)
+        XCTAssertEqual(app.profile.behavior.keepAliveURL, "https://keepalive.example.invalid")
+        XCTAssertEqual(app.profile.server, "unsaved.example.invalid")
+        XCTAssertEqual(app.profileName, "未保存")
+
+        // 保活开关落盘时只改这一个布尔值，保活地址和其他选项都原样保留。
+        var expectedFirst = firstBaseline
+        expectedFirst.networkReconnect = true
+        expectedFirst.autoReconnect = true
+        expectedFirst.behavior.disableKeepAlive = true
+        let reloadedFirst = try store.load(firstID)
+        XCTAssertEqual(reloadedFirst, expectedFirst)
+        XCTAssertEqual(reloadedFirst.behavior.keepAliveURL, "https://keepalive.example.invalid")
+        XCTAssertEqual(reloadedFirst.behavior.updateBestNodesInterval, 42)
+        XCTAssertEqual(reloadedFirst.behavior.autoDetectInterface, true)
+        XCTAssertEqual(reloadedFirst.server, "vpn.example.invalid")
+        XCTAssertEqual(store.profiles.first { $0.id == firstID }?.name, "甲")
+        XCTAssertEqual(store.activeID, firstID)
+
+        let reloadedSecond = try store.load(secondID)
+        XCTAssertFalse(reloadedSecond.networkReconnect)
+        XCTAssertTrue(reloadedSecond.autoReconnect)
+        XCTAssertFalse(reloadedSecond.behavior.disableKeepAlive)
+        XCTAssertEqual(reloadedSecond.behavior.keepAliveURL, "")
+        XCTAssertEqual(store.profiles.first { $0.id == secondID }?.name, "乙")
+    }
+}

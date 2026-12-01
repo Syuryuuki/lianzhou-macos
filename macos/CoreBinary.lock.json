@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "name": "zju-connect",
+  "version": "v1.3.1",
+  "arch": "arm64",
+  "url": "https://github.com/Mythologyli/zju-connect/releases/download/v1.3.1/zju-connect-darwin-arm64.zip",
+  "archive": {
+    "name": "zju-connect-darwin-arm64.zip",
+    "sizeBytes": 5401684,
+    "sha256": "1003088f144a178c3fe0b8ebb4e00ee93f2aa8a53876db97b521e5afc82cdba2"
+  },
+  "binary": {
+    "archivePath": "zju-connect",
+    "sizeBytes": 14019314,
+    "sha256": "aeb150545c0e1db39c4b06cf46f91493d0531d99f640e2732a42fe511a9a2139",
+    "minOS": "12.0",
+    "sdk": "12.0",
+    "codeSigning": "adhoc (linker-signed, no TeamIdentifier)"
+  },
+  "upstream": {
+    "repository": "https://github.com/Mythologyli/zju-connect",
+    "releaseUrl": "https://github.com/Mythologyli/zju-connect/releases/tag/v1.3.1",
+    "sourceUrl": "https://github.com/Mythologyli/zju-connect/tree/v1.3.1",
+    "license": "AGPL-3.0",
+    "licenseUrl": "https://github.com/Mythologyli/zju-connect/blob/v1.3.1/LICENSE",
+    "licenseSource": "GitHub 许可信息和 v1.3.1 标签下的 LICENSE",
+    "goVersion": "go1.26.6"
+  },
+  "verification": {
+    "verifiedAt": "2026-11-30",
+    "method": "使用 gh release download 下载到独立目录，与 GitHub 资产摘要比对后解包；使用 lipo、vtool、codesign 和 go version -m 检查二进制。离线 -version 返回 ZJU Connect v1.3.1。",
+    "archiveDigestSource": "GitHub Release 资产 SHA-256，以 shasum -a 256 复核",
+    "notes": "锁定摘要用于核对入包文件，不等同于上游发布者签名。"
+  }
+}
