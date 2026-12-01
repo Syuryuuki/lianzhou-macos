@@ -49,10 +49,10 @@ xcodebuild -project macos/EZ4Connect.xcodeproj -scheme EZ4Connect \
 VERSION=0.2.0
 OUT="$PWD/build/release-$VERSION"
 mkdir -p "$PWD/build"
-bash macos/Scripts/package-release.sh --out "$OUT" --sparkle-bin "$SPARKLE_BIN"
+bash macos/Scripts/package-release.sh --out "$OUT" --sparkle-bin "$SPARKLE_BIN" --version "$VERSION"
 ```
 
-`--out` 指向新目录。制作试用包时，增加 `--version "$VERSION"`，其中 `VERSION` 带有 `-preview.N`。脚本交叉编译两个架构，按各自的锁定文件下载、校验并加入核心，检查架构和最低 macOS 版本，再签名、制盘并验签。完整的发行文件在 `$OUT/assets` 中，审计报告在 `$OUT/work` 中。DMG 内的应用名为 `连舟.app`。
+`--out` 指向新目录。制作试用包时，将 `VERSION` 设为带 `-preview.N` 的完整版本号。脚本交叉编译两个架构，按各自的锁定文件下载、校验并加入核心，检查架构和最低 macOS 版本，再签名、制盘并验签。完整的发行文件在 `$OUT/assets` 中，审计报告在 `$OUT/work` 中。DMG 内的应用名为 `连舟.app`。
 
 脚本采用本地签名。使用 Developer ID 分发时，在生成更新清单之前完成签名和公证，并基于定稿后的 DMG 生成更新签名。[Sparkle 签名说明](https://sparkle-project.org/documentation/#3-segue-for-security-concerns)
 
@@ -65,11 +65,25 @@ bash macos/Scripts/package-release.sh --out "$OUT" --sparkle-bin "$SPARKLE_BIN"
 
 脚本分开生成清单，每个清单只包含该架构的 DMG，并核对下载地址、构建号、文件大小和签名。修改 DMG 后需重新生成对应清单。发布前分别试装两个安装包，用已有更新公钥的上一构建验证应用内升级。
 
-在通过 CI 的 `main` 提交上创建 `v$VERSION` 标签并推送。将两套 DMG 和各自的清单一起上传到同一 GitHub Release。常规发行设为 Latest，试用包使用 `--prerelease`。发行说明列出芯片选择、系统要求、签名状态和 DMG 摘要。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
+在通过 CI 的 `main` 提交上创建 `v$VERSION` 标签并推送。用同次构建的四个文件创建 GitHub Release 草稿，确认资产文件名和 SHA-256 与制包输出一致，再公开发行。发行说明列出芯片选择、系统要求、签名状态和 DMG 摘要。试用包创建草稿时加 `--prerelease`，公开时省略 `--latest`。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
 
 ```bash
-gh release create "v$VERSION" --verify-tag --latest --title "连舟 v$VERSION" \
-  --notes-file "$RELEASE_NOTES" "$OUT"/assets/*.dmg "$OUT"/assets/*.xml
+ASSETS="$OUT/assets"
+gh release create "v$VERSION" --verify-tag --draft --title "连舟 v$VERSION" \
+  --notes-file "$RELEASE_NOTES" \
+  "$ASSETS/Lianzhou-$VERSION-macos-arm64.dmg" "$ASSETS/appcast.xml" \
+  "$ASSETS/Lianzhou-$VERSION-macos-x86_64.dmg" "$ASSETS/appcast-x86_64.xml"
+```
+
+```bash
+(cd "$ASSETS" && shasum -a 256 ./*.dmg ./*.xml)
+gh release view "v$VERSION" --json assets --jq '.assets[] | [.name, .digest] | @tsv'
+```
+
+确认草稿的四个摘要后，将常规发行公开并设为 Latest。
+
+```bash
+gh release edit "v$VERSION" --draft=false --latest
 ```
 
 ## 看包体大小

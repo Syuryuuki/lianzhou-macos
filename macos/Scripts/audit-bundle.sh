@@ -313,7 +313,7 @@ check_resolved_path() {
 }
 
 check_rpath_entries() {
-    local file="$1" rel="$2" rpath
+    local rel="$1" rpaths="$2" rpath
     while IFS= read -r rpath; do
         [ -n "$rpath" ] || continue
         case "$rpath" in
@@ -331,37 +331,18 @@ check_rpath_entries() {
                 ;;
         esac
     done <<EOF
-$(otool_macho "$file" -l | awk '
-    $1 == "cmd" && $2 == "LC_RPATH" { want = 1; next }
-    want && $1 == "path" {
-        line = $0
-        sub(/^[ \t]*path /, "", line)
-        sub(/ \(offset [0-9]+\)$/, "", line)
-        print line
-        want = 0
-    }
-')
+$rpaths
 EOF
 }
 
 resolve_dependency() {
-    local file="$1" dep="$2" rel="$3"
-    local tail rpath base candidate resolved rpaths
+    local file="$1" dep="$2" rel="$3" rpaths="$4"
+    local tail rpath base candidate resolved
 
     case "$dep" in
         @rpath/*)
             tail="${dep#@rpath/}"
             resolved=""
-            rpaths="$(otool_macho "$file" -l | awk '
-                $1 == "cmd" && $2 == "LC_RPATH" { want = 1; next }
-                want && $1 == "path" {
-                    line = $0
-                    sub(/^[ \t]*path /, "", line)
-                    sub(/ \(offset [0-9]+\)$/, "", line)
-                    print line
-                    want = 0
-                }
-            ')"
             while IFS= read -r rpath; do
                 [ -n "$rpath" ] || continue
                 case "$rpath" in
@@ -436,7 +417,7 @@ EOF
 
 audit_macho() {
     local file="$1" rel="$2"
-    local archs minos sdk dep dep_lines slice_arch
+    local archs minos sdk dep dep_lines slice_arch rpaths
     MACHOS=$((MACHOS + 1))
     archs="$(macho_archs "$file")"
     slice_arch=""
@@ -470,14 +451,30 @@ audit_macho() {
         issue "Mach-O minimum macOS $minos is newer than --max-minos $MAX_MINOS: $rel"
     fi
 
-    check_rpath_entries "$file" "$rel"
+    if ! rpaths="$(otool_macho "$file" -l | awk '
+        $1 == "cmd" && $2 == "LC_RPATH" { want = 1; next }
+        want && $1 == "path" {
+            line = $0
+            sub(/^[ \t]*path /, "", line)
+            sub(/ \(offset [0-9]+\)$/, "", line)
+            print line
+            want = 0
+        }
+    ')"; then
+        issue "cannot read Mach-O runtime search paths: $rel"
+        return
+    fi
+    check_rpath_entries "$rel" "$rpaths"
 
-    dep_lines="$(otool_macho "$file" -L | tail -n +2)"
+    if ! dep_lines="$(otool_macho "$file" -L | tail -n +2)"; then
+        issue "cannot read Mach-O dependencies: $rel"
+        return
+    fi
     dep_lines="$(printf '%s\n' "$dep_lines" | sed -E 's/^[[:space:]]+//; s/ \(compatibility version[^)]*\)//; s/ \(weak\)$//' | sed '/^$/d')"
     while IFS= read -r dep; do
         [ -n "$dep" ] || continue
         DEPS=$((DEPS + 1))
-        resolve_dependency "$file" "$dep" "$rel"
+        resolve_dependency "$file" "$dep" "$rel" "$rpaths"
     done <<EOF
 $dep_lines
 EOF

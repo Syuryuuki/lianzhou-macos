@@ -44,12 +44,13 @@ jobs:
 """
 
 
-def run_tool(*args):
+def run_tool(*args, env=None):
     return subprocess.run(
         ["bash", str(SCRIPT), *args],
         check=False,
         capture_output=True,
         text=True,
+        env=env,
     )
 
 
@@ -167,6 +168,25 @@ class AuditBundleTests(unittest.TestCase):
         self.assertIn("arch: x86_64", result.stdout)
         self.assertIn("core: Contents/MacOS/zju-connect", result.stdout)
         self.assertIn("lockCheck: sha256=", result.stdout)
+
+    def test_fails_when_otool_cannot_read_macho(self):
+        app, lock, _ = self.build_app()
+        tools = self.root / "tools"
+        tools.mkdir()
+        otool = tools / "otool"
+        env = os.environ.copy()
+        env["PATH"] = str(tools) + os.pathsep + env["PATH"]
+        for option, message in (("-l", "runtime search paths"), ("-L", "dependencies")):
+            with self.subTest(option=option):
+                otool.write_text(
+                    f'#!/bin/bash\n[ "$1" != "{option}" ] || exit 1\nexec /usr/bin/otool "$@"\n',
+                    encoding="utf-8",
+                )
+                otool.chmod(0o755)
+                result = run_tool("--app", str(app), "--lock", str(lock), env=env)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"cannot read Mach-O {message}", result.stdout)
+                self.assertIn("AUDIT FAIL", result.stdout)
 
     def test_rejects_arm64_bundle_when_auditing_x86_64(self):
         app, lock, _ = self.build_app()

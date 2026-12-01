@@ -10,6 +10,7 @@ final class AppUpdateInstaller: NSObject, SPUUpdaterDelegate {
         case untrustedAppcast
         case invalidVersion
         case architectureMismatch
+        case anotherUpdateInProgress
         case invalidPublicKey
         case updaterUnavailable
         case updateMismatch
@@ -23,7 +24,9 @@ final class AppUpdateInstaller: NSObject, SPUUpdaterDelegate {
             case .invalidVersion:
                 "无法识别更新包的版本号，已取消安装。"
             case .architectureMismatch:
-                "更新包不是当前应用架构对应的安装包，已取消安装。"
+                "更新包的架构与当前应用不匹配，已取消安装。"
+            case .anotherUpdateInProgress:
+                "请先结束当前的更新，再安装新选的版本。"
             case .invalidPublicKey:
                 "应用没有配置有效的 Sparkle 公钥，无法校验更新签名。"
             case .updaterUnavailable:
@@ -51,7 +54,7 @@ final class AppUpdateInstaller: NSObject, SPUUpdaterDelegate {
         guard let appcastURL = update.appcastURL else { throw InstallError.missingAppcast }
         try validate(update, appcastURL: appcastURL)
         if let updater, updater.sessionInProgress {
-            // 已有会话时只唤回更新窗口，保留它正在使用的发行版。
+            guard selectedUpdate == update else { throw InstallError.anotherUpdateInProgress }
             updater.checkForUpdates()
             return
         }

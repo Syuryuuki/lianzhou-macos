@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-    printf '用法：bash %s --out 新目录 --sparkle-bin BIN目录 [--version X.Y.Z-preview.N]\n' "$0"
+    printf '用法：bash %s --out 新目录 --sparkle-bin BIN目录 [--version X.Y.Z[-preview.N]]\n' "$0"
 }
 
 fail() {
@@ -103,6 +103,9 @@ PY
     "$SPARKLE_BIN/sign_update" --account "$KEY_ACCOUNT" --verify "$dmg" "$signature"
 }
 
+RELEASE_VERSION=""
+RELEASE_BUILD=""
+
 package_arch() {
     local arch="$1" lock="$2" feed_name="$3"
     local work="$OUT/work/$arch" core archive url sha app info marketing version build
@@ -128,6 +131,12 @@ package_arch() {
     [[ "$version" =~ $version_pattern ]] && [ "$version" = "${VERSION:-$marketing}" ] \
         && [ "${version%%-preview.*}" = "$marketing" ] || fail "$arch 应用发行版本与构建设置不一致"
     [ "$(read_value SUPublicEDKey "$info")" = "$PUBLIC_KEY" ] || fail "$arch 更新公钥未写入应用"
+    if [ -z "$RELEASE_VERSION" ]; then
+        RELEASE_VERSION="$version"
+        RELEASE_BUILD="$build"
+    fi
+    [ "$version" = "$RELEASE_VERSION" ] && [ "$build" = "$RELEASE_BUILD" ] \
+        || fail "两个架构的发行版本和构建号必须一致"
 
     bash "$SCRIPTS/stage-core.sh" --lock "$lock" --core "$core" --app "$app"
     cp "$lock" "$app/Contents/Resources/CoreBinary.lock.json"
