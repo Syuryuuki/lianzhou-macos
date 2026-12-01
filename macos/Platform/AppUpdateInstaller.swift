@@ -8,6 +8,9 @@ final class AppUpdateInstaller: NSObject, SPUUpdaterDelegate {
     enum InstallError: LocalizedError, Equatable {
         case missingAppcast
         case untrustedAppcast
+        case invalidVersion
+        case architectureMismatch
+        case anotherUpdateInProgress
         case invalidPublicKey
         case updaterUnavailable
         case updateMismatch
@@ -15,46 +18,75 @@ final class AppUpdateInstaller: NSObject, SPUUpdaterDelegate {
         var errorDescription: String? {
             switch self {
             case .missingAppcast:
-                "这个发行版没有提供 appcast，无法自动安装，请手动下载 DMG。"
+                "这个发行版没有提供当前架构的 appcast，无法自动安装，请手动下载 DMG。"
             case .untrustedAppcast:
-                "更新地址不是连舟 GitHub 发行版中的 appcast。"
+                "更新地址不是连舟 GitHub 同发行版的、当前架构对应的 appcast。"
+            case .invalidVersion:
+                "无法识别更新包的版本号，已取消安装。"
+            case .architectureMismatch:
+                "更新包的架构与当前应用不匹配，已取消安装。"
+            case .anotherUpdateInProgress:
+                "请先结束当前的更新，再安装新选的版本。"
             case .invalidPublicKey:
                 "应用没有配置有效的 Sparkle 公钥，无法校验更新签名。"
             case .updaterUnavailable:
                 "Sparkle 更新组件未能启动。"
             case .updateMismatch:
-                "appcast 提供的下载文件与应用内选定的更新不一致，已取消安装。"
+                "更新包与应用内选定的发行版、下载地址或文件名不一致，已取消安装。"
             }
         }
     }
 
     private let bundle: Bundle
+    private let architecture: UpdateChecker.Architecture
     private var updater: SPUUpdater?
     private var selectedUpdate: UpdateChecker.AvailableUpdate?
 
-    init(bundle: Bundle = .main) {
+    init(bundle: Bundle = .main, architecture: UpdateChecker.Architecture = .current) {
         self.bundle = bundle
+        self.architecture = architecture
         super.init()
     }
 
     var hasPublicKey: Bool { Self.isEd25519PublicKey(bundle.object(forInfoDictionaryKey: "SUPublicEDKey")) }
 
     func install(_ update: UpdateChecker.AvailableUpdate) throws {
+        guard let appcastURL = update.appcastURL else { throw InstallError.missingAppcast }
+        try validate(update, appcastURL: appcastURL)
         if let updater, updater.sessionInProgress {
-            // 已有会话时只唤回更新窗口，保留它正在使用的发行版。
+            guard selectedUpdate == update else { throw InstallError.anotherUpdateInProgress }
             updater.checkForUpdates()
             return
-        }
-        guard let appcastURL = update.appcastURL else { throw InstallError.missingAppcast }
-        guard UpdateChecker.isAllowedAppcastURL(appcastURL),
-              appcastURL == update.downloadURL.deletingLastPathComponent().appendingPathComponent("appcast.xml") else {
-            throw InstallError.untrustedAppcast
         }
         guard hasPublicKey else { throw InstallError.invalidPublicKey }
 
         selectedUpdate = update
         if updater == nil { try makeUpdater() }
         updater?.checkForUpdates()
+    }
+
+    /// 安装前复核版本、公开仓库同一发行版、当前架构与预期文件名，阻断跨发行版或跨架构安装。
+    private func validate(_ update: UpdateChecker.AvailableUpdate, appcastURL: URL) throws {
+        guard update.architecture == architecture else { throw InstallError.architectureMismatch }
+        guard let version = UpdateChecker.normalizedVersion(update.version) else {
+            throw InstallError.invalidVersion
+        }
+        guard let download = UpdateChecker.releaseAsset(of: update.downloadURL),
+              UpdateChecker.normalizedVersion(download.tag) == version,
+              UpdateChecker.isAllowedReleaseAssetURL(
+                  update.downloadURL, tag: download.tag, assetName: download.name
+              ),
+              download.name == UpdateChecker.dmgName(version: version, architecture: architecture)
+        else {
+            throw InstallError.updateMismatch
+        }
+        guard UpdateChecker.isAllowedAppcastURL(appcastURL),
+              let appcast = UpdateChecker.releaseAsset(of: appcastURL),
+              appcast.tag == download.tag,
+              appcast.name == UpdateChecker.appcastName(for: architecture)
+        else {
+            throw InstallError.untrustedAppcast
+        }
     }
 
     private func makeUpdater() throws {
@@ -90,8 +122,16 @@ final class AppUpdateInstaller: NSObject, SPUUpdaterDelegate {
     /// 只允许安装所选发行版 appcast 指向的同一个 DMG；版本比较交给 Sparkle 和 generate_appcast。
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate updateItem: SUAppcastItem,
                  updateCheck: SPUUpdateCheck) throws {
-        guard let expected = selectedUpdate?.downloadURL, updateItem.fileURL == expected else {
+        guard let selectedUpdate,
+              Self.isExpectedEnclosure(updateItem.fileURL, for: selectedUpdate) else {
             throw InstallError.updateMismatch
         }
+    }
+
+    /// enclosure 必须与已复核的下载地址完全一致，避免 appcast 指向其他架构或发行版的包。
+    nonisolated static func isExpectedEnclosure(
+        _ fileURL: URL?, for update: UpdateChecker.AvailableUpdate
+    ) -> Bool {
+        fileURL == update.downloadURL
     }
 }

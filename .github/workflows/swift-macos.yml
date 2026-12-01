@@ -25,8 +25,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native-arm64:
-    runs-on: macos-26
+  native:
+    name: native-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: x86_64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -35,6 +44,23 @@ jobs:
 
       - name: Show Xcode version
         run: xcodebuild -version
+
+      - name: Download pinned Sparkle artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          resolved=macos/EZ4Connect.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          version=$(jq -er '.pins[] | select(.identity == "sparkle") | .state.version' "$resolved")
+          archive=Sparkle-for-Swift-Package-Manager.zip
+          source_url="https://github.com/sparkle-project/Sparkle/releases/download/$version/$archive"
+          download=$(mktemp -d "$RUNNER_TEMP/sparkle.XXXXXX")
+          gh release download "$version" --repo sparkle-project/Sparkle --pattern "$archive" --dir "$download"
+          # 通过资产 API 避开浏览器下载地址的过期跳转，SwiftPM 仍按固定版本的清单验证摘要。
+          cache="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          key=$(printf '%s' "$source_url" | LC_ALL=C tr -c '[:alnum:]_' '_')
+          mkdir -p "$cache"
+          mv "$download/$archive" "$cache/$key"
 
       - name: Run packaging script tests
         run: python3 -I -B -m unittest discover -s macos/Scripts/tests -p 'test_*.py' -v
@@ -51,8 +77,9 @@ jobs:
           -project macos/EZ4Connect.xcodeproj
           -scheme EZ4Connect
           -configuration Debug
-          -destination 'platform=macOS,arch=arm64'
+          -destination 'platform=macOS,arch=${{ matrix.arch }}'
           -derivedDataPath build/native-preview
+          -onlyUsePackageVersionsFromResolvedFile
 
       - name: Build Release
         run: >-
@@ -60,6 +87,14 @@ jobs:
           -project macos/EZ4Connect.xcodeproj
           -scheme EZ4Connect
           -configuration Release
-          -destination 'platform=macOS,arch=arm64'
+          -destination 'generic/platform=macOS'
           -derivedDataPath build/native-preview
+          -onlyUsePackageVersionsFromResolvedFile
+          ARCHS=${{ matrix.arch }}
+          ONLY_ACTIVE_ARCH=NO
           CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify Release architecture
+        run: |
+          app=build/native-preview/Build/Products/Release/EZ4Connect.app
+          test "$(lipo -archs "$app/Contents/MacOS/EZ4Connect")" = '${{ matrix.arch }}'
