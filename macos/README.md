@@ -53,6 +53,8 @@ DMG="$OUT/Lianzhou-$VERSION-macos-arm64.dmg"
 bash macos/Scripts/make-dmg.sh --app "$APP" --out "$DMG" --volume-name '连舟' --verify
 ```
 
+安装盘里的 `.app` 采用 `Info.plist` 中的显示名，所以连舟打包为 `连舟.app`。Xcode 构建产物的路径仍沿用 `EZ4Connect.app`。
+
 先放入核心，再签内层核心和外层 `.app`。以上步骤制作本地签名的试用包。通过 Developer ID 正式分发时，使用 Apple 公证并在最低支持的系统上验证安装。试连前请断开占用同一组代理端口的旧客户端。账号只在本地窗口输入。
 
 ## 看包体大小

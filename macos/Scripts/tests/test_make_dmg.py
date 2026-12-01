@@ -7,6 +7,7 @@ hdiutil tool; no network, signing material or real app is involved.
 
 import hashlib
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -15,14 +16,6 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "make-dmg.sh"
-
-INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleExecutable</key><string>Test</string>
-</dict></plist>
-"""
 
 
 def run_tool(*args):
@@ -50,13 +43,14 @@ class MakeDmgTests(unittest.TestCase):
     def tearDown(self):
         self._temporary.cleanup()
 
-    def build_app(self):
+    def build_app(self, display_name=None):
         app = self.root / "Test.app"
         macos = app / "Contents" / "MacOS"
         macos.mkdir(parents=True)
-        (app / "Contents" / "Info.plist").write_text(
-            INFO_PLIST, encoding="utf-8"
-        )
+        info = {"CFBundleExecutable": "Test", "CFBundleIdentifier": "com.example.fixture"}
+        if display_name is not None:
+            info["CFBundleDisplayName"] = display_name
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info))
         core = macos / "zju-connect"
         core.write_bytes(b"core")
         os.chmod(core, 0o755)
@@ -87,6 +81,7 @@ class MakeDmgTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(dmg.is_file())
         self.assertEqual(core.read_bytes(), core_before)
+        self.assertIn("staged: Test.app/ + Applications -> /Applications", result.stdout)
         self.assertIn("compression: UDZO", result.stdout)
         self.assertEqual(self.image_format(dmg), "UDZO")
         reported = re.search(r"^sha256: ([0-9a-f]{64})$", result.stdout, re.M)
@@ -95,6 +90,35 @@ class MakeDmgTests(unittest.TestCase):
         reported_bytes = re.search(r"^bytes: (\d+)$", result.stdout, re.M)
         self.assertIsNotNone(reported_bytes)
         self.assertEqual(int(reported_bytes.group(1)), dmg.stat().st_size)
+
+    def test_packages_app_under_its_display_name(self):
+        app, _ = self.build_app(display_name="连舟")
+        dmg = self.root / "out.dmg"
+        result = run_tool("--app", str(app), "--out", str(dmg))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        mounted = self.root / "mounted"
+        mounted.mkdir()
+        subprocess.run(
+            ["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+             "-mountpoint", str(mounted), str(dmg)],
+            check=True, capture_output=True, text=True,
+        )
+        try:
+            self.assertEqual(list(mounted.glob("*.app")), [mounted / "连舟.app"])
+            packaged_info = mounted / "连舟.app/Contents/Info.plist"
+            self.assertEqual(packaged_info.read_bytes(), (app / "Contents/Info.plist").read_bytes())
+        finally:
+            subprocess.run(["hdiutil", "detach", str(mounted)], check=True, capture_output=True, text=True)
+        self.assertTrue(app.is_dir())
+
+    def test_rejects_a_display_name_containing_a_path(self):
+        app, _ = self.build_app(display_name="../连舟")
+        dmg = self.root / "out.dmg"
+        result = run_tool("--app", str(app), "--out", str(dmg))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CFBundleDisplayName", result.stderr)
+        self.assertFalse(dmg.exists())
 
     def test_refuses_existing_output_without_force(self):
         app, _ = self.build_app()

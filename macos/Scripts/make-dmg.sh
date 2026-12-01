@@ -99,7 +99,7 @@ done
 [ -n "$APP" ] || usage_error "--app is required"
 [ -n "$OUT" ] || usage_error "--out is required"
 
-for tool in ditto hdiutil shasum stat; do
+for tool in ditto hdiutil plutil shasum stat; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
 done
 
@@ -137,6 +137,14 @@ case "$OUT" in
 esac
 
 APP_NAME="$(basename "$APP_ABS")"
+# 安装盘使用应用的显示名，避免把 Xcode 的目标名称带给用户。
+DISPLAY_NAME="$(plutil -extract CFBundleDisplayName raw -expect string -o - "$APP_ABS/Contents/Info.plist" 2>/dev/null || true)"
+if [ -n "$DISPLAY_NAME" ]; then
+    case "$DISPLAY_NAME" in
+        .|..|*[/:]*|*[[:cntrl:]]*) die "CFBundleDisplayName 不能用作应用文件名" ;;
+    esac
+    APP_NAME="${DISPLAY_NAME%.app}.app"
+fi
 if [ -z "$VOLUME_NAME" ]; then
     VOLUME_NAME="${APP_NAME%.app}"
 fi
