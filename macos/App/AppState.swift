@@ -459,7 +459,7 @@ final class AppState: ObservableObject {
             case .upToDate:
                 appMessage = "连舟已是当前可用的最新版本。"
             case .noCompatibleRelease:
-                appMessage = "GitHub Releases 暂无适用于此版本的 Apple Silicon 安装包。"
+                appMessage = "GitHub Releases 暂无适用于这台 Mac 的安装包。"
             case .accessDenied:
                 appMessage = "暂时无法访问连舟的 GitHub 发行页。"
             case .rateLimited:

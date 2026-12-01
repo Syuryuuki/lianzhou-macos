@@ -1,8 +1,9 @@
 #!/bin/bash
 # Audit a macOS .app bundle for the native release gates:
 #   - every file is listed; symlinks are counted, never followed
-#   - Mach-O files are thin arm64 except for Sparkle's upstream universal binaries;
-#     ARM slices must support --max-minos
+#   - Mach-O files are thin binaries for --arch (default arm64) except Sparkle's
+#     upstream universal binaries; Sparkle's arm64+x86_64 binaries are checked
+#     on the --arch slice, and target slices must support --max-minos
 #   - every Mach-O dependency resolves inside the bundle or Apple system paths
 #   - no Qt framework, dylib, plugin, qt.conf, WebEngine helper or Qt translation
 #   - the pinned zju-connect core exists once, is executable and (with --lock)
@@ -24,21 +25,26 @@ CORE_REL="Contents/MacOS/zju-connect"
 usage() {
     cat <<EOF
 Usage: $PROG [--app PATH] [--lock PATH] [--project PATH] [--workflow PATH]
-             [--max-minos VERSION] [--report PATH [--force]]
+             [--arch arm64|x86_64] [--max-minos VERSION]
+             [--report PATH [--force]]
 
 Audit a native macOS app bundle and optional build inputs.
 
 Options:
   --app PATH          .app bundle to audit (full file/Mach-O/core checks).
   --lock PATH         CoreBinary.lock.json; requires --app and verifies the
-                      staged core SHA-256, arm64 slice and minimum macOS version.
-                      Run this before re-signing the core: signing changes its
-                      SHA-256.
+                      staged core SHA-256, --arch slice and minimum macOS
+                      version. Run this before re-signing the core: signing
+                      changes its SHA-256.
   --project PATH      .xcodeproj bundle or project.pbxproj to scan for Qt link
                       inputs. When a .xcodeproj directory is given, sibling
                       Config/*.xcconfig files are scanned too.
   --workflow PATH     workflow file or directory of *.yml/*.yaml files to scan
                       for Qt install/link steps.
+  --arch ARCH         target architecture for the Mach-O checks (arm64 or
+                      x86_64; default: arm64). Thin binaries must match it;
+                      Sparkle's arm64+x86_64 universal binaries are checked on
+                      this slice, and the lock arch must match too.
   --max-minos VER     reject Mach-O files whose minimum macOS version is newer
                       than VER (default: 13.0; pass an empty value to disable).
   --report PATH       write the report here instead of only stdout. An existing
@@ -61,6 +67,7 @@ APP=""
 LOCK=""
 PROJECT=""
 WORKFLOW=""
+ARCH="arm64"
 MAX_MINOS="13.0"
 REPORT=""
 FORCE=0
@@ -92,6 +99,11 @@ while [ "$#" -gt 0 ]; do
             MAX_MINOS="$2"
             shift 2
             ;;
+        --arch)
+            [ "$#" -ge 2 ] || usage_error "--arch requires a value"
+            ARCH="$2"
+            shift 2
+            ;;
         --report)
             [ "$#" -ge 2 ] || usage_error "--report requires a value"
             REPORT="$2"
@@ -110,6 +122,11 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+case "$ARCH" in
+    arm64|x86_64) ;;
+    *) usage_error "unsupported --arch (expected arm64 or x86_64): $ARCH" ;;
+esac
 
 [ -n "$APP$LOCK$PROJECT$WORKFLOW" ] \
     || usage_error "at least one of --app, --lock, --project or --workflow is required"
@@ -211,6 +228,42 @@ macho_sdk() {
     vtool -show-build "$@" 2>/dev/null | awk '$1 == "sdk" { print $2; exit }'
 }
 
+arch_count() {
+    printf '%s' "$1" | wc -w | tr -d ' '
+}
+
+arch_contains() {
+    case " $1 " in
+        *" $2 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Sparkle ships arm64+x86_64 universal helper binaries; every other Mach-O is
+# expected to be a thin slice for --arch.
+is_sparkle_universal_macho() {
+    case "$1" in
+        Contents/Frameworks/Sparkle.framework/*) ;;
+        *) return 1 ;;
+    esac
+    case "$2" in
+        'arm64 x86_64'|'x86_64 arm64') return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Run otool on the slice selected for the current file. Thin binaries have no
+# slice selector; Sparkle's universal binaries are inspected per --arch slice.
+otool_macho() {
+    local file="$1"
+    shift
+    if [ -n "${CURRENT_MACHO_ARCH:-}" ]; then
+        otool -arch "$CURRENT_MACHO_ARCH" "$@" "$file" 2>/dev/null
+    else
+        otool "$@" "$file" 2>/dev/null
+    fi
+}
+
 qtenv_path_check() {
     local rel="$1" lower
     lower="$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]')"
@@ -278,7 +331,7 @@ check_rpath_entries() {
                 ;;
         esac
     done <<EOF
-$(otool -l "$file" 2>/dev/null | awk '
+$(otool_macho "$file" -l | awk '
     $1 == "cmd" && $2 == "LC_RPATH" { want = 1; next }
     want && $1 == "path" {
         line = $0
@@ -299,7 +352,7 @@ resolve_dependency() {
         @rpath/*)
             tail="${dep#@rpath/}"
             resolved=""
-            rpaths="$(otool -l "$file" 2>/dev/null | awk '
+            rpaths="$(otool_macho "$file" -l | awk '
                 $1 == "cmd" && $2 == "LC_RPATH" { want = 1; next }
                 want && $1 == "path" {
                     line = $0
@@ -383,20 +436,29 @@ EOF
 
 audit_macho() {
     local file="$1" rel="$2"
-    local archs minos sdk dep dep_lines
+    local archs minos sdk dep dep_lines slice_arch
     MACHOS=$((MACHOS + 1))
     archs="$(macho_archs "$file")"
-    # 保留 Sparkle 发布的辅助进程切片和签名，按实际运行的 arm64 切片检查系统版本。
-    if [[ "$rel" == Contents/Frameworks/Sparkle.framework/* &&
-          ( "$archs" == 'x86_64 arm64' || "$archs" == 'arm64 x86_64' ) ]]; then
-        minos="$(macho_minos -arch arm64 "$file")"
-        sdk="$(macho_sdk -arch arm64 "$file")"
+    slice_arch=""
+    if is_sparkle_universal_macho "$rel" "$archs"; then
+        # 保留 Sparkle 发布的辅助进程切片和签名，按目标架构切片检查系统版本。
+        slice_arch="$ARCH"
+    elif [ "$archs" = "$ARCH" ]; then
+        slice_arch=""
+    else
+        issue "Mach-O is not a thin $ARCH binary: $rel (archs: ${archs:-unknown})"
+        if [ "$(arch_count "$archs")" -gt 1 ] && arch_contains "$archs" "$ARCH"; then
+            slice_arch="$ARCH"
+        fi
+    fi
+    CURRENT_MACHO_ARCH="$slice_arch"
+
+    if [ -n "$slice_arch" ]; then
+        minos="$(macho_minos -arch "$slice_arch" "$file")"
+        sdk="$(macho_sdk -arch "$slice_arch" "$file")"
     else
         minos="$(macho_minos "$file")"
         sdk="$(macho_sdk "$file")"
-        if [ "$archs" != "arm64" ]; then
-            issue "Mach-O is not a thin arm64 binary: $rel (archs: ${archs:-unknown})"
-        fi
     fi
 
     emit "macho: $rel"
@@ -410,12 +472,7 @@ audit_macho() {
 
     check_rpath_entries "$file" "$rel"
 
-    if [ -n "$archs" ] && [ "$(printf '%s' "$archs" | wc -w | tr -d ' ')" -gt 1 ] \
-        && printf '%s\n' "$archs" | tr ' ' '\n' | grep -qx arm64; then
-        dep_lines="$(otool -arch arm64 -L "$file" 2>/dev/null | tail -n +2)"
-    else
-        dep_lines="$(otool -L "$file" 2>/dev/null | tail -n +2)"
-    fi
+    dep_lines="$(otool_macho "$file" -L | tail -n +2)"
     dep_lines="$(printf '%s\n' "$dep_lines" | sed -E 's/^[[:space:]]+//; s/ \(compatibility version[^)]*\)//; s/ \(weak\)$//' | sed '/^$/d')"
     while IFS= read -r dep; do
         [ -n "$dep" ] || continue
@@ -495,6 +552,7 @@ emit "app: ${APP:-not-requested}"
 emit "lock: ${LOCK:-not-requested}"
 emit "project: ${PROJECT:-not-requested}"
 emit "workflow: ${WORKFLOW:-not-requested}"
+emit "arch: $ARCH"
 emit "maxMinos: ${MAX_MINOS:-disabled}"
 emit ""
 
@@ -565,8 +623,8 @@ if [ -n "$APP" ]; then
                         EXE_ARCHS="$(macho_archs "$APP_ABS/$EXE_REL")"
                         EXE_MINOS="$(macho_minos "$APP_ABS/$EXE_REL")"
                         emit "mainExecutable: $EXE_REL archs=${EXE_ARCHS:-unknown} minOS=${EXE_MINOS:-unknown}"
-                        [ "$EXE_ARCHS" = "arm64" ] \
-                            || issue "main executable is not a thin arm64 binary (archs: ${EXE_ARCHS:-unknown})"
+                        [ "$EXE_ARCHS" = "$ARCH" ] \
+                            || issue "main executable is not a thin $ARCH binary (archs: ${EXE_ARCHS:-unknown})"
                         if [ -z "$EXE_MINOS" ]; then
                             issue "cannot determine the main executable minimum macOS version: $EXE_REL"
                         elif [ -n "$MAX_MINOS" ] && version_gt "$EXE_MINOS" "$MAX_MINOS"; then
@@ -587,8 +645,8 @@ if [ -n "$APP" ]; then
             CORE_MINOS="$(macho_minos "$CORE")"
             emit "core: $CORE_REL bytes=$CORE_BYTES sha256=$CORE_SHA archs=${CORE_ARCHS:-unknown} minOS=${CORE_MINOS:-unknown}"
             [ -x "$CORE" ] || issue "core is not executable: $CORE_REL"
-            [ "$CORE_ARCHS" = "arm64" ] \
-                || issue "core is not a thin arm64 binary (archs: ${CORE_ARCHS:-unknown})"
+            [ "$CORE_ARCHS" = "$ARCH" ] \
+                || issue "core is not a thin $ARCH binary (archs: ${CORE_ARCHS:-unknown})"
 
             if [ -n "$LOCK" ]; then
                 if [ ! -f "$LOCK" ]; then
@@ -600,6 +658,9 @@ if [ -n "$APP" ]; then
                     LOCK_SHA="$(printf '%s' "$LOCK_SHA" | tr '[:upper:]' '[:lower:]')"
                     [ -n "$LOCK_ARCH" ] || issue "lock is missing arch: $LOCK"
                     [ -n "$LOCK_SHA" ] || issue "lock is missing binary.sha256: $LOCK"
+                    if [ -n "$LOCK_ARCH" ] && [ "$LOCK_ARCH" != "$ARCH" ]; then
+                        issue "lock architecture $LOCK_ARCH does not match --arch $ARCH"
+                    fi
                     if [ -n "$LOCK_ARCH" ] && [ "$CORE_ARCHS" != "$LOCK_ARCH" ]; then
                         issue "core architecture $CORE_ARCHS does not match lock $LOCK_ARCH"
                     fi

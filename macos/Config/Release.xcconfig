@@ -1,5 +1,8 @@
 #include "Base.xcconfig"
 
+// 正式更新的验签公钥。打包时核对钥匙串持有对应的私钥。
+LIANZHOU_UPDATE_PUBLIC_KEY = 65qmXpDTJmrY3Q9CNb1xi8AsdcWo6GV2fZGBGdM9Zzw=
+
 ENABLE_HARDENED_RUNTIME = YES
 SWIFT_COMPILATION_MODE = wholemodule
 SWIFT_OPTIMIZATION_LEVEL = -O

@@ -112,6 +112,7 @@ class AuditBundleTests(unittest.TestCase):
         exe_minos="13.0",
         core_arch="arm64",
         core_minos="13.0",
+        lock_arch=None,
     ):
         app = self.root / "Test.app"
         macos = app / "Contents" / "MacOS"
@@ -145,7 +146,7 @@ class AuditBundleTests(unittest.TestCase):
             json.dumps(
                 {
                     "schemaVersion": 1,
-                    "arch": core_arch,
+                    "arch": lock_arch or core_arch,
                     "binary": {
                         "sha256": core_sha,
                         "minOS": core_minos,
@@ -155,6 +156,50 @@ class AuditBundleTests(unittest.TestCase):
             encoding="utf-8",
         )
         return app, lock, macos / "zju-connect"
+
+    def test_passes_for_thin_x86_64_bundle_with_arch_option(self):
+        app, lock, _ = self.build_app(exe_arch="x86_64", core_arch="x86_64")
+        result = run_tool(
+            "--app", str(app), "--lock", str(lock), "--arch", "x86_64"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("AUDIT PASS", result.stdout)
+        self.assertIn("arch: x86_64", result.stdout)
+        self.assertIn("core: Contents/MacOS/zju-connect", result.stdout)
+        self.assertIn("lockCheck: sha256=", result.stdout)
+
+    def test_rejects_arm64_bundle_when_auditing_x86_64(self):
+        app, lock, _ = self.build_app()
+        result = run_tool(
+            "--app", str(app), "--lock", str(lock), "--arch", "x86_64"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "main executable is not a thin x86_64 binary", result.stdout
+        )
+        self.assertIn("core is not a thin x86_64 binary", result.stdout)
+        self.assertIn(
+            "lock architecture arm64 does not match --arch x86_64",
+            result.stdout,
+        )
+
+    def test_rejects_x86_64_bundle_when_auditing_arm64(self):
+        app, lock, _ = self.build_app(exe_arch="x86_64", core_arch="x86_64")
+        result = run_tool("--app", str(app), "--lock", str(lock))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "main executable is not a thin arm64 binary", result.stdout
+        )
+        self.assertIn("core is not a thin arm64 binary", result.stdout)
+        self.assertIn(
+            "lock architecture x86_64 does not match --arch arm64",
+            result.stdout,
+        )
+
+    def test_rejects_unsupported_arch_option(self):
+        result = run_tool("--arch", "universal")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unsupported --arch", result.stderr)
 
     def test_passes_for_thin_arm64_bundle_and_matching_lock(self):
         app, lock, _ = self.build_app()
@@ -184,6 +229,42 @@ class AuditBundleTests(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 if expected != 0:
                     self.assertIn("minimum macOS 14.0 is newer than --max-minos 13.0", result.stdout)
+
+    def test_checks_sparkle_x86_64_slice_minos(self):
+        app, lock, _ = self.build_app(exe_arch="x86_64", core_arch="x86_64")
+        framework = app / "Contents/Frameworks/Sparkle.framework"
+        framework.mkdir(parents=True)
+        executable = framework / "Autoupdate"
+        source = self.root / "main.c"
+        slices = [self.root / "sparkle-x86", self.root / "sparkle-arm"]
+        result = compile_macho(source, slices[1], arch="arm64")
+        if result.returncode != 0:
+            self.skipTest("cannot compile arm64 slice: " + result.stderr)
+        result = compile_macho(source, slices[0], arch="x86_64")
+        if result.returncode != 0:
+            self.skipTest("cannot compile x86_64 slice: " + result.stderr)
+
+        for minos, expected in [("13.0", 0), ("14.0", 1)]:
+            with self.subTest(minos=minos):
+                result = compile_macho(
+                    source, slices[0], arch="x86_64", minos=minos
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                subprocess.run(
+                    ["lipo", "-create", *map(str, slices), "-output", str(executable)],
+                    check=True,
+                )
+                result = run_tool(
+                    "--app", str(app), "--lock", str(lock), "--arch", "x86_64"
+                )
+                self.assertEqual(
+                    result.returncode, expected, result.stdout + result.stderr
+                )
+                if expected != 0:
+                    self.assertIn(
+                        "minimum macOS 14.0 is newer than --max-minos 13.0",
+                        result.stdout,
+                    )
 
     def test_reports_missing_core(self):
         app, lock, core = self.build_app()

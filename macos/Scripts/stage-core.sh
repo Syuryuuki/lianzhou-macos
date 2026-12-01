@@ -2,9 +2,11 @@
 # Stage the pinned zju-connect core into a macOS .app bundle.
 #
 # Offline only: this script never downloads, signs or notarizes anything.
-# It verifies the binary SHA-256 and that the binary is a thin arm64 Mach-O
-# before copying it to Contents/MacOS/zju-connect. Existing files are left
-# untouched unless --force is given, and symlinked targets are always refused.
+# It verifies the binary SHA-256, that the binary is a thin Mach-O for the
+# lock architecture (arm64 or x86_64), and that the app's main executable is
+# a thin Mach-O of the same architecture, before copying it to
+# Contents/MacOS/zju-connect. Existing files are left untouched unless --force
+# is given, and symlinked targets are always refused.
 
 set -euo pipefail
 
@@ -18,7 +20,7 @@ Stage a pinned zju-connect binary into a macOS app bundle.
 
 Required:
   --lock PATH   CoreBinary.lock.json with the expected binary SHA-256, arch
-                and minimum macOS version.
+                (arm64 or x86_64) and minimum macOS version.
   --core PATH   Local zju-connect binary already verified against the lock.
   --app PATH    Existing .app bundle whose Contents/MacOS directory will
                 receive the core.
@@ -27,6 +29,10 @@ Optional:
   --force       Replace an existing regular core file. Symlinked destinations
                 are always refused.
   -h, --help    Show this help.
+
+The app's main executable (CFBundleExecutable from Contents/Info.plist) must
+be a thin Mach-O with the same architecture as the lock and core; a
+cross-paired app and core are refused before anything is written.
 
 The script does not use the network and does not sign or notarize anything.
 It refuses app bundles in installed locations such as /Applications or
@@ -117,7 +123,10 @@ if [ -n "$LOCK_MINOS" ]; then
     esac
 fi
 
-[ "$LOCK_ARCH" = "arm64" ] || die "this staging script requires an arm64 lock; lock arch is: $LOCK_ARCH"
+case "$LOCK_ARCH" in
+    arm64|x86_64) ;;
+    *) die "unsupported lock arch (expected arm64 or x86_64): $LOCK_ARCH ($LOCK)" ;;
+esac
 
 [ -e "$CORE" ] || die "core not found: $CORE"
 [ -f "$CORE" ] || die "core is not a regular file: $CORE"
@@ -129,8 +138,8 @@ fi
 
 CORE_ARCHS="$(lipo -archs "$CORE" 2>/dev/null)" || die "core is not a Mach-O executable: $CORE"
 set -- $CORE_ARCHS
-if [ "$#" -ne 1 ] || [ "$1" != "arm64" ]; then
-    die "core must be a thin arm64 Mach-O (found: ${CORE_ARCHS:-none}): $CORE"
+if [ "$#" -ne 1 ] || [ "$1" != "$LOCK_ARCH" ]; then
+    die "core must be a thin $LOCK_ARCH Mach-O (found: ${CORE_ARCHS:-none}): $CORE"
 fi
 
 if [ -n "$LOCK_MINOS" ]; then
@@ -194,6 +203,30 @@ if [ -L "$APP_ABS/Contents/MacOS" ]; then
     die "refusing to stage through a symlinked Contents/MacOS directory: $APP_ABS/Contents/MacOS"
 fi
 
+INFO_PLIST="$APP_ABS/Contents/Info.plist"
+[ -f "$INFO_PLIST" ] || die "invalid app bundle (missing Contents/Info.plist): $APP_ABS"
+if [ -L "$INFO_PLIST" ]; then
+    die "refusing a symlinked Info.plist: $INFO_PLIST"
+fi
+APP_EXE_NAME="$(plutil -extract CFBundleExecutable raw -o - "$INFO_PLIST" 2>/dev/null)" \
+    || die "cannot read CFBundleExecutable from: $INFO_PLIST"
+case "$APP_EXE_NAME" in
+    ''|.|..|*/*)
+        die "invalid CFBundleExecutable in $INFO_PLIST: ${APP_EXE_NAME:-<empty>}"
+        ;;
+esac
+APP_EXE="$APP_ABS/Contents/MacOS/$APP_EXE_NAME"
+if [ -L "$APP_EXE" ]; then
+    die "refusing a symlinked main executable: $APP_EXE"
+fi
+[ -f "$APP_EXE" ] || die "app main executable is missing or not a regular file: $APP_EXE"
+APP_EXE_ARCHS="$(lipo -archs "$APP_EXE" 2>/dev/null)" \
+    || die "app main executable is not a Mach-O file: $APP_EXE"
+set -- $APP_EXE_ARCHS
+if [ "$#" -ne 1 ] || [ "$1" != "$LOCK_ARCH" ]; then
+    die "app main executable architecture (${APP_EXE_ARCHS:-none}) does not match core/lock architecture ($LOCK_ARCH): $APP_EXE"
+fi
+
 DEST="$APP_ABS/Contents/MacOS/zju-connect"
 
 if [ -e "$DEST" ] || [ -L "$DEST" ]; then
@@ -225,7 +258,7 @@ trap - EXIT
 
 printf 'staged core: %s\n' "$DEST"
 printf 'sha256: %s\n' "$LOCK_SHA"
-printf 'arch: arm64 (thin)\n'
+printf 'arch: %s (thin)\n' "$LOCK_ARCH"
 if [ -n "$LOCK_MINOS" ]; then
     printf 'minOS: %s\n' "$LOCK_MINOS"
 fi

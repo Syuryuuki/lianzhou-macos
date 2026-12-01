@@ -10,7 +10,7 @@
 
 ## VPN 核心
 
-zju-connect 由 Mythologyli 等上游贡献者维护，采用 GNU AGPL v3。当前制包脚本使用上游的 `v1.3.1` arm64 核心，按 `CoreBinary.lock.json` 校验后入包并签名。[固定版本源码](https://github.com/Mythologyli/zju-connect/tree/v1.3.1) · [AGPL v3 全文](https://github.com/Mythologyli/zju-connect/blob/v1.3.1/LICENSE)
+zju-connect 由 Mythologyli 等上游贡献者维护，采用 GNU AGPL v3。两个架构随包提供的核心都是 `v1.3.1`。制包脚本按目标架构的锁定文件校验后入包并签名。[Apple 芯片核心锁](macos/CoreBinary.lock.json) · [Intel 核心锁](macos/CoreBinary.x86_64.lock.json) · [固定版本源码](https://github.com/Mythologyli/zju-connect/tree/v1.3.1) · [AGPL v3 全文](https://github.com/Mythologyli/zju-connect/blob/v1.3.1/LICENSE)
 
 ## 应用内更新
 

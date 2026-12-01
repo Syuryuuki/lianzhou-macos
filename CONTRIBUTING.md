@@ -4,7 +4,7 @@
 
 ## 准备环境
 
-1. 使用 Apple Silicon Mac，安装支持 Swift 6 的 Xcode。运行 `xcodebuild -version` 确认命令行能使用 Xcode。
+1. 在 Apple 芯片或 Intel Mac 上安装支持 Swift 6 的 Xcode。运行 `xcodebuild -version` 确认命令行能使用 Xcode。
 2. 打开 `macos/EZ4Connect.xcodeproj`，选择共享 scheme `EZ4Connect`。
 3. App 的部署目标是 macOS 13。运行 XCTest 的开发机需要 macOS 14 或更新版本。
 
@@ -78,14 +78,14 @@ python3 -I -B -m unittest discover -s macos/Scripts/tests
 
 ### 真机验收
 
-改到真实 VPN 登录、换网重连、系统代理、钥匙串或登录项时，在 Apple Silicon Mac 上验证受影响的操作。改动系统代理时，检查断开或退出后能否恢复原设置。发布前在 macOS 13 上验证安装、启动和普通代理连接。
+改到真实 VPN 登录、换网重连、系统代理、钥匙串或登录项时，在受影响架构的 Mac 上验证实际操作。改动系统代理时，检查断开或退出后能否恢复原设置。发布前在 macOS 13 上验证安装、启动和普通代理连接。改动应用内更新时，分别验证两个架构的安装包和升级。
 
 ### 持续集成
 
-推送到 `main` 或向 `main` 提 PR 时，如果改动命中 `macos/**`、工作流文件、`LICENSE` 或 `UPSTREAM.md`，CI 会运行脚本测试、工程与工作流审计、离线 XCTest 和无签名 Release 构建。[Swift 工作流](.github/workflows/swift-macos.yml)
+推送到 `main` 或向 `main` 提 PR 时，如果改动命中 `macos/**`、工作流文件、`LICENSE` 或 `UPSTREAM.md`，CI 会在 Apple 芯片和 Intel Mac 上分别运行脚本测试、工程与工作流审计、离线 XCTest 和 Release 构建，并核对产物架构。[Swift 工作流](.github/workflows/swift-macos.yml)
 
 ## 发行与上游
 
 打包、版本号、标签和 GitHub 发行设置见现有说明。[制包与发行说明](macos/README.md#用固定核心制作安装包)
 
-更新 VPN 核心时，核对固定版本、校验值、对应源码和许可证。[核心锁定文件](macos/CoreBinary.lock.json) · [项目来源与许可证](UPSTREAM.md)
+更新 VPN 核心时，核对两个架构的固定版本、校验值、对应源码和许可证。[Apple 芯片核心锁](macos/CoreBinary.lock.json) · [Intel 核心锁](macos/CoreBinary.x86_64.lock.json) · [项目来源与许可证](UPSTREAM.md)
