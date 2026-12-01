@@ -61,8 +61,7 @@ struct SSOLoginSheet: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(Color(nsColor: .systemBlue))
+            AppIconView(size: 20)
             Text("网页登录").font(.headline)
             if isLoading && candidate == nil {
                 ProgressView().controlSize(.small)

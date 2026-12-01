@@ -204,12 +204,7 @@ struct MainView: View {
                 .padding(24)
             }
             VStack(alignment: .leading, spacing: 13) {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 36, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 70, height: 70)
-                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
-                    .accessibilityHidden(true)
+                AppIconView(size: 70)
                 Text("添加 VPN 配置")
                     .font(.system(size: 29, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
@@ -422,22 +417,26 @@ struct MainView: View {
     }
 
     private var statusIcon: some View {
-        let tint = status.tone == .secondary ? Color.accentColor : status.tone.color
-        return Image(systemName: statusSymbol)
-            .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(tint)
-            .frame(width: 42, height: 42)
-            .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+        AppIconView(size: 42)
+            .overlay(alignment: .bottomTrailing) {
+                if let badgeSymbolName = status.badgeSymbolName {
+                    statusBadge(badgeSymbolName)
+                }
+            }
             .accessibilityHidden(true)
     }
 
-    private var statusSymbol: String {
-        switch connectionState {
-        case .disconnected: "lock.shield"
-        case .running: "checkmark.shield.fill"
-        case .failed, .interrupted: "exclamationmark.shield"
-        case .starting, .stopping, .reconnecting: status.symbolName
-        }
+    private func statusBadge(_ symbolName: String) -> some View {
+        Image(systemName: symbolName)
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 16, height: 16)
+            .background(status.tone.color, in: Circle())
+            .overlay {
+                Circle().strokeBorder(Color(nsColor: .controlBackgroundColor), lineWidth: 1.5)
+            }
+            .offset(x: 2, y: 2)
+            .accessibilityHidden(true)
     }
 
     private var statusDetail: String? {

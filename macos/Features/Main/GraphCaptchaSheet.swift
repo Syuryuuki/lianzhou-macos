@@ -184,8 +184,7 @@ struct GraphCaptchaSheet: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(Color(nsColor: .systemBlue))
+            AppIconView(size: 20)
             Text(prompt.title.isEmpty ? "图形验证码" : prompt.title)
                 .font(.headline)
             Spacer()

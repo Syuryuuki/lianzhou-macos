@@ -14,20 +14,21 @@ final class AppShellTests: XCTestCase {
     }
 
     func testStatusPresentationDescribesEveryConnectionState() {
-        let expectations: [(ConnectionState, String, ConnectionStatusTone)] = [
-            (.disconnected, "未连接", .secondary),
-            (.starting, "正在连接…", .active),
-            (.running, "已连接", .success),
-            (.stopping, "正在断开…", .active),
-            (.reconnecting, "等待重连…", .active),
-            (.interrupted, "连接已中断", .failure),
-            (.failed, "连接失败", .failure),
+        let expectations: [(ConnectionState, String, ConnectionStatusTone, String?)] = [
+            (.disconnected, "未连接", .secondary, nil),
+            (.starting, "正在连接…", .active, "arrow.triangle.2.circlepath"),
+            (.running, "已连接", .success, "checkmark"),
+            (.stopping, "正在断开…", .active, "hourglass"),
+            (.reconnecting, "等待重连…", .active, "arrow.triangle.2.circlepath"),
+            (.interrupted, "连接已中断", .failure, "exclamationmark.triangle"),
+            (.failed, "连接失败", .failure, "exclamationmark.triangle"),
         ]
 
-        for (state, title, tone) in expectations {
+        for (state, title, tone, badge) in expectations {
             let presentation = ConnectionStatusPresentation(state: state)
             XCTAssertEqual(presentation.title, title)
             XCTAssertEqual(presentation.tone, tone)
+            XCTAssertEqual(presentation.badgeSymbolName, badge)
             XCTAssertFalse(presentation.symbolName.isEmpty)
         }
     }
