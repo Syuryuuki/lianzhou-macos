@@ -51,5 +51,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
+        guard !NSApp.isActive else { return }
+        // 切换应用模式时系统会重排窗口，等本次事件处理结束再前置后台窗口。
+        DispatchQueue.main.async { [weak window] in
+            guard let window, window.isVisible, !NSApp.isActive else { return }
+            window.orderFrontRegardless()
+        }
     }
 }
