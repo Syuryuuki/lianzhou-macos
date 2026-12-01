@@ -43,7 +43,38 @@ xcodebuild -project macos/EZ4Connect.xcodeproj -scheme EZ4Connect \
 
 在 `macos/Config/Base.xcconfig` 设置 `MARKETING_VERSION`，每次发包递增 `CURRENT_PROJECT_VERSION`。Sparkle 用构建号比较新旧版本。两个架构使用同一发行版本和构建号。
 
-准备项目锁定版本的 Sparkle 工具，将 `SPARKLE_BIN` 指向发行归档解包后的 `bin` 目录。制包使用登录钥匙串中 `lianzhou-macos` 账户的正式 Sparkle 签名密钥。脚本会核对它与 `macos/Config/Release.xcconfig` 中的公钥匹配。两个架构和后续发行共用此密钥。换打包机时，将同一把密钥从安全备份导入钥匙串。[Sparkle 2.10.1 工具](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1) · [密钥管理说明](https://sparkle-project.org/documentation/#3-segue-for-security-concerns)
+### 建立固定本地代码签名身份
+
+发行应用使用同一张自签代码签名证书。仓库中的 `macos/Config/LocalSigning.cer` 是公有 DER 证书，也是固定身份的校验依据；私钥只留在打包机钥匙串。应用的指定要求（DR）固定为原 bundle identifier 加叶证书指纹，不含随构建内容变化的 `cdhash`。两个架构及后续版本使用同一身份。Xcode 的普通开发构建和公开 CI 继续使用原配置，不依赖发行私钥。
+
+只有首次建立发行身份、且仓库还没有公有证书时，才由发行维护者显式运行一次：
+
+```bash
+bash macos/Scripts/local-signing.sh init
+bash macos/Scripts/local-signing.sh check
+openssl x509 -inform DER -in macos/Config/LocalSigning.cer -noout -subject -fingerprint -sha256
+```
+
+默认使用当前用户的默认钥匙串，通常是 `login.keychain-db`。可给命令加 `--keychain /绝对路径/发行.keychain-db`，指定已建立并解锁的专用本地钥匙串。初始化使用系统 `openssl` 生成 RSA 3072、SHA-256、仅供代码签名的自签证书，有效期 10 年；中间私钥和导入文件在仓库外的受保护临时目录中，导入后清理。导入仅授权 `/usr/bin/codesign` 访问私钥，不开放给任意应用，不改钥匙串分区或系统信任设置。证书显示「未受信任」是预期行为，无须设为「始终信任」。
+
+初始化将公有证书原子写入固定路径，绝不覆盖已有证书。将该公有证书随发行流程一同纳入版本管理。已有 pin 时，`init` 只检查原身份；没有对应私钥、证书不匹配或过期都直接报错，不重新生成，也不退回 ad hoc。即使 pin 文件丢失，只要指定钥匙串已有同名证书，初始化也拒绝轮换身份。应从仓库恢复原公有证书；若首次初始化已导入身份但写 pin 失败，从「钥匙串访问」导出该身份的公有 DER 证书到上述路径，再运行 `check`。
+
+### 备份与恢复发行私钥
+
+建立后立即在「钥匙串访问」中打开选定钥匙串的「我的证书」，找到 `Lianzhou Local Release Signing`，确认它能展开显示私钥。选中该签名身份，使用「文件 → 导出项目」导出加密的 `.p12`，设置独立强口令并把口令分开保管。备份放在仓库、构建目录和发行资产目录以外的安全位置。公有 `.cer` 不含私钥，不能代替这份备份；不要提交私钥、`.p12`、`.pfx` 或包含私钥的 PEM 文件。
+
+换机时，先获取仓库中的原 `LocalSigning.cer`，再用「钥匙串访问」把原加密 `.p12` 导入默认或专用钥匙串，保留默认信任设置。也可使用下面的命令，导入口令由系统安全窗口输入，命令中不写密码：
+
+```bash
+security import "$SIGNING_BACKUP" -k "$SIGNING_KEYCHAIN" -T /usr/bin/codesign
+bash macos/Scripts/local-signing.sh check --keychain "$SIGNING_KEYCHAIN"
+```
+
+`SIGNING_BACKUP` 指向仓库外的加密 `.p12`，`SIGNING_KEYCHAIN` 指向目标钥匙串。不要在新机器重新生成同名证书；相同名称不代表相同身份。丢失原私钥后，公有证书无法恢复签名能力，应先恢复安全备份。新证书属于身份迁移，不能当作普通版本更新悄悄替换。
+
+### 制作发行安装包
+
+准备项目锁定版本的 Sparkle 工具，将 `SPARKLE_BIN` 指向发行归档解包后的 `bin` 目录。制包使用登录钥匙串中 `lianzhou-macos` 账户的正式 Sparkle 签名密钥。脚本会核对它与 `macos/Config/Release.xcconfig` 中的公钥匹配。两个架构和后续发行共用此密钥。换打包机时，将同一把密钥从安全备份导入钥匙串。这把更新签名密钥与上述代码签名证书用途不同，均须保留。[Sparkle 2.10.1 工具](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1) · [密钥管理说明](https://sparkle-project.org/documentation/#3-segue-for-security-concerns)
 
 ```bash
 VERSION=0.2.0
@@ -52,9 +83,18 @@ mkdir -p "$PWD/build"
 bash macos/Scripts/package-release.sh --out "$OUT" --sparkle-bin "$SPARKLE_BIN" --version "$VERSION"
 ```
 
-`--out` 指向新目录。制作试用包时，将 `VERSION` 设为带 `-preview.N` 的完整版本号。脚本交叉编译两个架构，按各自的锁定文件下载、校验并加入核心，检查架构和最低 macOS 版本，再签名、制盘并验签。完整的发行文件在 `$OUT/assets` 中，审计报告在 `$OUT/work` 中。DMG 内的应用名为 `连舟.app`。
+`--out` 指向新目录。制作试用包时，将 `VERSION` 设为带 `-preview.N` 的完整版本号。专用签名钥匙串需给制包命令加 `--signing-keychain "$SIGNING_KEYCHAIN"`。脚本先检查原代码签名私钥和 Sparkle 更新密钥，再交叉编译两个架构，按锁定文件下载、校验并加入核心。检查架构和最低 macOS 版本后，从核心、Sparkle 辅助进程、framework 到主应用逐层签名，保留 Sparkle 原有权限和运行标志，并严格校验每个架构切片的叶证书和 DR。两个架构主应用的 DR 必须完全一致，结果保存在 `$OUT/work/<架构>/designated-requirement.txt`。完整发行文件在 `$OUT/assets` 中，审计报告在 `$OUT/work` 中；DMG 内的应用名为 `连舟.app`。
 
-脚本采用本地签名。使用 Developer ID 分发时，在生成更新清单之前完成签名和公证，并基于定稿后的 DMG 生成更新签名。[Sparkle 签名说明](https://sparkle-project.org/documentation/#3-segue-for-security-concerns)
+无需私钥即可用仓库中的公有证书重新验签：
+
+```bash
+bash macos/Scripts/local-signing.sh verify --app "$APP"
+codesign -d -r- "$APP"
+```
+
+从旧 ad hoc 版本首次迁移时，macOS 仍可能要求重新授权已有钥匙串项目一次；固定签名不会改写旧项目的访问权限。允许新身份访问后，后续发行继续使用这张证书和同一 bundle identifier，便可保持身份不随应用内容变化。无须删除已有登录信息或修改凭据存储。开发用 ad hoc 构建仍是另一种签名身份。
+
+此自签证书用于保持应用身份，不提供 Apple Developer ID 或公证；首次下载的系统放行规则仍适用。它不替换 `Release.xcconfig` 中的 Sparkle 更新公钥。[Apple 代码签名身份与要求](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) · [Sparkle 签名说明](https://sparkle-project.org/documentation/#3-segue-for-security-concerns)
 
 ## 发布支持应用内更新的安装包
 
@@ -93,7 +133,7 @@ ARCH=arm64 # Intel 包改用 x86_64
 APP="$OUT/work/$ARCH/derived/Build/Products/Release/EZ4Connect.app"
 DMG="$OUT/assets/Lianzhou-$VERSION-macos-$ARCH.dmg"
 python3 -I macos/Scripts/measure-bundle.py --app "$APP" --dmg "$DMG" \
-  --signing-stage adhoc --compression UDZO --out "$OUT/measure-bundle-$ARCH.json"
+  --signing-stage local-self-signed --compression UDZO --out "$OUT/measure-bundle-$ARCH.json"
 ```
 
 报告会列出 App、核心、扣除核心后的客户端和 DMG 的大小。给命令加上 `--baseline` 及旧包报告的路径，就能比较同一核心、架构、签名阶段和压缩方式下的体积。

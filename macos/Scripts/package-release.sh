@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-    printf '用法：bash %s --out 新目录 --sparkle-bin BIN目录 [--version X.Y.Z[-preview.N]]\n' "$0"
+    printf '用法：bash %s --out 新目录 --sparkle-bin BIN目录 [--version X.Y.Z[-preview.N]] [--signing-keychain 钥匙串路径]\n' "$0"
 }
 
 fail() {
@@ -14,16 +14,18 @@ fail() {
 OUT=""
 SPARKLE_BIN=""
 VERSION=""
+SIGNING_KEYCHAIN=""
 RELEASE_REPO=Syuryuuki/lianzhou-macos
 KEY_ACCOUNT="${RELEASE_REPO##*/}"
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --out|--sparkle-bin|--version)
+        --out|--sparkle-bin|--version|--signing-keychain)
             [ "$#" -ge 2 ] || fail "$1 缺少参数"
             case "$1" in
                 --out) OUT="$2" ;;
                 --sparkle-bin) SPARKLE_BIN="$2" ;;
                 --version) VERSION="$2" ;;
+                --signing-keychain) SIGNING_KEYCHAIN="$2" ;;
             esac
             shift 2
             ;;
@@ -39,6 +41,8 @@ version_pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-preview\.[1
 SCRIPTS="$(cd "$(dirname "$0")" && pwd -P)"
 MACOS="$(dirname "$SCRIPTS")"
 REPO="$(dirname "$MACOS")"
+# 固定代码签名身份与 Sparkle 更新密钥独立；缺少原私钥时在下载和构建前失败。
+bash "$SCRIPTS/local-signing.sh" check --keychain "$SIGNING_KEYCHAIN"
 case "$OUT" in
     /*) ;;
     *) OUT="$PWD/$OUT" ;;
@@ -105,11 +109,12 @@ PY
 
 RELEASE_VERSION=""
 RELEASE_BUILD=""
+RELEASE_REQUIREMENT=""
 
 package_arch() {
     local arch="$1" lock="$2" feed_name="$3"
     local work="$OUT/work/$arch" core archive url sha app info marketing version build
-    local framework component dmg_name download_prefix
+    local requirement dmg_name download_prefix
     mkdir -p "$work/download" "$work/extracted" "$work/feed"
     archive="$work/download/core.zip"
     core="$work/extracted/zju-connect"
@@ -144,14 +149,11 @@ package_arch() {
         --project "$MACOS/EZ4Connect.xcodeproj" --workflow "$REPO/.github/workflows" \
         --report "$work/audit.txt"
 
-    codesign --force --sign - "$app/Contents/MacOS/zju-connect"
-    framework="$app/Contents/Frameworks/Sparkle.framework"
-    for component in Autoupdate Updater.app XPCServices/Downloader.xpc XPCServices/Installer.xpc; do
-        codesign --force --sign - "$framework/$component"
-    done
-    codesign --force --sign - "$framework"
-    codesign --force --sign - "$app"
-    codesign --verify --deep --strict "$app"
+    bash "$SCRIPTS/local-signing.sh" sign --keychain "$SIGNING_KEYCHAIN" --app "$app"
+    requirement="$(codesign -d -r- "$app" 2>/dev/null)"
+    [ -n "$RELEASE_REQUIREMENT" ] || RELEASE_REQUIREMENT="$requirement"
+    [ "$requirement" = "$RELEASE_REQUIREMENT" ] || fail "两个架构应用的签名 DR 必须一致"
+    printf '%s\n' "$requirement" > "$work/designated-requirement.txt"
 
     dmg_name="Lianzhou-$version-macos-$arch.dmg"
     bash "$SCRIPTS/make-dmg.sh" --app "$app" --out "$work/feed/$dmg_name" --volume-name '连舟' --verify
