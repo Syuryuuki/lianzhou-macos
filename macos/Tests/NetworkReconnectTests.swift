@@ -551,6 +551,184 @@ final class NetworkReconnectTests: XCTestCase {
     }
 
     @MainActor
+    func testServerShutdownCleanRestartWaitsForExitThenReconnectsOnceWithConfiguredDelay() async throws {
+        let core = try NetworkFakeCore(Self.cleanRestartScript)
+        defer { core.remove() }
+        let scheduler = ManualReconnectScheduler()
+        let session = makeSession(core: core, monitor: nil, scheduler: scheduler)
+        defer { session.disconnect() }
+
+        var profile = reconnectProfile()
+        profile.autoReconnect = true
+        profile.reconnectDelay = 2
+        session.connect(profile)
+
+        try await waitUntil { session.state == .reconnecting && scheduler.pendingCount == 1 }
+        XCTAssertTrue(session.isActive)
+        XCTAssertEqual(core.startCount, 1)
+        XCTAssertEqual(scheduler.lastDelay, .seconds(2))
+        XCTAssertNil(session.lastError)
+        let logs = session.logs.joined(separator: "\n")
+        XCTAssertTrue(logs.contains(
+            "SendConn: server returned SHUTDOWN (cmd 0x08); session terminated by server"
+        ))
+        XCTAssertTrue(logs.contains(
+            "WritePackets: server SHUTDOWN; running cleanup hooks and exiting for clean restart"
+        ))
+
+        XCTAssertTrue(scheduler.fire())
+        try await waitUntil { session.state == .running && core.startCount == 2 }
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        XCTAssertEqual(core.startCount, 2)
+    }
+
+    @MainActor
+    func testServerShutdownCleanRestartDoesNotReconnectWhenAutoReconnectIsOff() async throws {
+        let core = try NetworkFakeCore(Self.cleanRestartScript)
+        defer { core.remove() }
+        let scheduler = ManualReconnectScheduler()
+        let session = makeSession(core: core, monitor: nil, scheduler: scheduler)
+        defer { session.disconnect() }
+
+        var profile = reconnectProfile()
+        profile.reconnectDelay = 3
+        session.connect(profile)
+
+        try await waitUntil { session.state == .interrupted }
+        XCTAssertFalse(session.isActive)
+        XCTAssertEqual(core.startCount, 1)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        XCTAssertFalse(scheduler.fire())
+        XCTAssertNil(session.lastError)
+        let logs = session.logs.joined(separator: "\n")
+        XCTAssertTrue(logs.contains("SendConn: server returned SHUTDOWN (cmd 0x08); session terminated by server"))
+        XCTAssertTrue(logs.contains(
+            "WritePackets: server SHUTDOWN; running cleanup hooks and exiting for clean restart"
+        ))
+    }
+
+    @MainActor
+    func testOrdinaryStatus2ExitWithoutCleanRestartMarkerIsNotRetried() async throws {
+        let core = try NetworkFakeCore(#"""
+        count=0
+        if [ -f "$0.starts" ]; then count=$(/bin/cat "$0.starts"); fi
+        count=$((count + 1))
+        printf '%s' "$count" > "$0.starts"
+        if [ "$count" -eq 1 ]; then
+            printf 'VPN client started\n'
+            printf 'unclassified exit\n' >&2
+            exit 2
+        fi
+        printf 'VPN client started\n'
+        while :; do /bin/sleep 0.05; done
+        """#)
+        defer { core.remove() }
+        let scheduler = ManualReconnectScheduler()
+        let session = makeSession(core: core, monitor: nil, scheduler: scheduler)
+        defer { session.disconnect() }
+
+        var profile = reconnectProfile()
+        profile.autoReconnect = true
+        profile.reconnectDelay = 0
+        session.connect(profile)
+
+        try await waitUntil { session.state == .interrupted }
+        XCTAssertFalse(session.isActive)
+        XCTAssertEqual(core.startCount, 1)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        XCTAssertNil(session.lastError)
+        XCTAssertTrue(session.logs.contains(where: { $0.contains("核心已退出（状态 2）") }))
+    }
+
+    @MainActor
+    func testQueuedCleanRestartIsCanceledByManualDisconnect() async throws {
+        let core = try NetworkFakeCore(Self.cleanRestartScript)
+        defer { core.remove() }
+        let scheduler = ManualReconnectScheduler()
+        let session = makeSession(core: core, monitor: nil, scheduler: scheduler)
+        defer { session.disconnect() }
+
+        var profile = reconnectProfile()
+        profile.autoReconnect = true
+        profile.reconnectDelay = 2
+        session.connect(profile)
+        try await waitUntil { session.state == .reconnecting && scheduler.pendingCount == 1 }
+
+        session.disconnect()
+        XCTAssertEqual(session.state, .disconnected)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        XCTAssertFalse(scheduler.fire())
+        XCTAssertEqual(core.startCount, 1)
+    }
+
+    @MainActor
+    func testCleanRestartMarkerDoesNotLeakIntoALaterManualConnection() async throws {
+        let core = try NetworkFakeCore(#"""
+        count=0
+        if [ -f "$0.starts" ]; then count=$(/bin/cat "$0.starts"); fi
+        count=$((count + 1))
+        printf '%s' "$count" > "$0.starts"
+        if [ "$count" -eq 1 ]; then
+            printf 'VPN client started\n'
+            printf 'SendConn: server returned SHUTDOWN (cmd 0x08); session terminated by server\n'
+            printf 'WritePackets: server SHUTDOWN; running cleanup hooks and exiting for clean restart\n'
+            exit 3
+        fi
+        printf 'VPN client started\n'
+        exit 2
+        """#)
+        defer { core.remove() }
+        let scheduler = ManualReconnectScheduler()
+        let session = makeSession(core: core, monitor: nil, scheduler: scheduler)
+        defer { session.disconnect() }
+
+        var profile = reconnectProfile()
+        profile.autoReconnect = true
+        profile.reconnectDelay = 0
+        session.connect(profile)
+
+        // The marker from a run that did not exit with status 2 must not make
+        // the next manually started run reconnect on its own status 2 exit.
+        try await waitUntil { session.state == .interrupted }
+        XCTAssertEqual(core.startCount, 1)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+
+        session.connect(profile)
+        try await waitUntil { session.state == .interrupted && core.startCount == 2 }
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        XCTAssertFalse(session.isActive)
+        XCTAssertFalse(scheduler.fire())
+    }
+
+    @MainActor
+    func testSignalExitAfterCleanRestartMarkerDoesNotReconnect() async throws {
+        let core = try NetworkFakeCore(#"""
+        printf 'VPN client started\n'
+        printf 'WritePackets: server SHUTDOWN; running cleanup hooks and exiting for clean restart\n'
+        kill -INT $$
+        # 信号未生效时用 88 暴露错误路径
+        exit 88
+        """#)
+        defer { core.remove() }
+        let scheduler = ManualReconnectScheduler()
+        let session = makeSession(core: core, monitor: nil, scheduler: scheduler)
+        defer { session.disconnect() }
+
+        var profile = reconnectProfile()
+        profile.autoReconnect = true
+        session.connect(profile)
+
+        try await waitUntil { !session.isActive || session.state == .reconnecting }
+        XCTAssertEqual(session.state, .interrupted)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        XCTAssertFalse(scheduler.fire())
+        XCTAssertNil(session.lastError)
+        // 信号退出的数字状态同样是 2，必须确认这里真的是状态 2 而不是别的退出码。
+        let logs = session.logs.joined(separator: "\n")
+        XCTAssertTrue(logs.contains("核心已退出（状态 2）"))
+    }
+
+    @MainActor
     func testAuthenticationFailureIsNotRetried() async throws {
         let core = try NetworkFakeCore(#"""
         printf 'Invalid username or password!\n' >&2
@@ -571,6 +749,21 @@ final class NetworkReconnectTests: XCTestCase {
         XCTAssertEqual(scheduler.fire(), false)
         XCTAssertTrue(session.lastError?.contains("无效") == true)
     }
+
+    private static let cleanRestartScript = #"""
+    count=0
+    if [ -f "$0.starts" ]; then count=$(/bin/cat "$0.starts"); fi
+    count=$((count + 1))
+    printf '%s' "$count" > "$0.starts"
+    if [ "$count" -eq 1 ]; then
+        printf 'VPN client started\n'
+        printf 'SendConn: server returned SHUTDOWN (cmd 0x08); session terminated by server\n'
+        printf 'WritePackets: server SHUTDOWN; running cleanup hooks and exiting for clean restart\n'
+        exit 2
+    fi
+    printf 'VPN client started\n'
+    while :; do /bin/sleep 0.05; done
+    """#
 
     private static let readyAndWaitScript = #"""
     count=0

@@ -43,11 +43,12 @@ final class CoreProcessTests: XCTestCase {
                 XCTFail(message)
             case .callbackWriteFailed:
                 XCTFail("普通输入不应进入网页登录回跳写入")
-            case .exited(let status):
+            case .exited(let termination):
                 XCTAssertEqual(eof, [.stdout, .stderr])
                 XCTAssertEqual(lines[.stdout], ["你好", "stdout-tail"])
                 XCTAssertEqual(lines[.stderr], ["stderr-tail"])
-                statuses.append(status)
+                XCTAssertEqual(termination.reason, .exit)
+                statuses.append(termination.status)
             }
         }
         defer { runner.stop() }
@@ -99,10 +100,10 @@ final class CoreProcessTests: XCTestCase {
         """#)
         defer { fixture.remove() }
         var isWaiting = false
-        var exitStatus: Int32?
+        var termination: CoreProcessRunner.Termination?
         let runner = CoreProcessRunner(runID: UUID()) { _, event in
             if case .bytes(.stdout, _) = event { isWaiting = true }
-            if case .exited(let status) = event { exitStatus = status }
+            if case .exited(let result) = event { termination = result }
             if case .callbackWriteFailed = event { XCTFail("未能写完网页登录回跳") }
         }
         defer { runner.stop() }
@@ -115,8 +116,9 @@ final class CoreProcessTests: XCTestCase {
         XCTAssertTrue(runner.writeSSOCallback(bytes))
         XCTAssertFalse(runner.writeSSOCallback(bytes))
         XCTAssertFalse(runner.write(Data("unexpected\n".utf8)))
-        try await eventually { exitStatus != nil }
-        XCTAssertEqual(exitStatus, 0)
+        try await eventually { termination != nil }
+        XCTAssertEqual(termination?.status, 0)
+        XCTAssertEqual(termination?.reason, .exit)
         XCTAssertEqual(try Data(contentsOf: fixture.url.appendingPathExtension("answer")), bytes)
     }
 
@@ -129,17 +131,18 @@ final class CoreProcessTests: XCTestCase {
         """#)
         defer { fixture.remove() }
         var output = Data()
-        var status: Int32?
+        var termination: CoreProcessRunner.Termination?
         let runner = CoreProcessRunner(runID: UUID()) { _, event in
             if case .bytes(.stdout, let bytes) = event { output.append(bytes) }
-            if case .exited(let code) = event { status = code }
+            if case .exited(let result) = event { termination = result }
         }
         defer { runner.stop() }
         try runner.start(CoreLaunchSpec(profile: fixtureProfile(), coreURL: fixture.url))
         try await eventually { output == Data("ignoring-term\n".utf8) }
         runner.stop()
-        try await eventually { status != nil }
-        XCTAssertEqual(status, SIGKILL)
+        try await eventually { termination != nil }
+        XCTAssertEqual(termination?.status, SIGKILL)
+        XCTAssertEqual(termination?.reason, .uncaughtSignal)
     }
 }
 

@@ -27,6 +27,10 @@ struct CoreOutputParser {
         /// aTrust asks for coordinate JSON; the image arrived just before.
         case graphCaptchaJSON
         case ready
+        /// zju-connect v1.3.1 prints this exact marker on an established
+        /// connection, runs cleanup hooks and exits with status 2 so the
+        /// wrapper can start a new login.
+        case serverShutdownRestart
         case failure(String, CoreSessionError)
     }
 
@@ -165,6 +169,9 @@ struct CoreOutputParser {
 
     private static func lineEvent(_ text: String) -> Event? {
         if text.contains("VPN client started") { return .ready }
+        if text.contains("WritePackets: server SHUTDOWN; running cleanup hooks and exiting for clean restart") {
+            return .serverShutdownRestart
+        }
         if text.contains("graph check code still required after second login attempt")
             || text.contains("The characters are incorrect or has expired!") {
             return .failure(captchaExpired, .captchaFailed)

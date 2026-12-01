@@ -263,8 +263,8 @@ final class CoreUtilities {
                 append(bytes, to: stream)
             case .endOfOutput, .warning, .callbackWriteFailed:
                 break
-            case .exited(let status):
-                finishAfterExit(status: status)
+            case .exited(let termination):
+                finishAfterExit(status: termination.status)
             }
         }
 

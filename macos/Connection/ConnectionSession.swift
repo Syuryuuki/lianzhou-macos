@@ -32,6 +32,10 @@ final class ConnectionSession: ObservableObject {
     private var sensitiveValues: [String] = []
 
     private var interactiveInputPending = false
+    /// Set only for the current run when the fixed clean-restart marker was
+    /// observed on an established connection. Consumed when that run exits so
+    /// a later run never inherits it.
+    private var serverShutdownRestartPending = false
     private var networkReconnectEnabled = false
     private var networkAvailable = true
     private var networkStable = false
@@ -188,6 +192,7 @@ final class ConnectionSession: ObservableObject {
     private func startCore() {
         guard let profile = activeProfile, runner == nil else { return }
         interactiveInputPending = false
+        serverShutdownRestartPending = false
         networkStable = false
         graphImageAnnounced = false
         lastError = nil
@@ -250,12 +255,15 @@ final class ConnectionSession: ObservableObject {
             appendLog(message)
         case .callbackWriteFailed:
             stop(failure: "无法向核心提交网页登录结果。")
-        case .exited(let status):
-            handleCoreExit(status)
+        case .exited(let termination):
+            handleCoreExit(termination)
         }
     }
 
-    private func handleCoreExit(_ status: Int32) {
+    private func handleCoreExit(_ termination: CoreProcessRunner.Termination) {
+        let status = termination.status
+        let serverShutdownRestart = serverShutdownRestartPending
+        serverShutdownRestartPending = false
         clearPrompt()
         runner = nil
         parsers.removeAll()
@@ -276,6 +284,11 @@ final class ConnectionSession: ObservableObject {
             recordFailure("核心在连接就绪前退出（退出码 \(status)）。")
         } else if (sessionState.state == .starting || sessionState.state == .running), lastError == nil {
             appendLog("核心已退出（状态 \(status)）。")
+        }
+        if serverShutdownRestart, status == 2, termination.reason == .exit,
+           sessionState.state == .running, sessionState.wantsConnection {
+            // 固定标记加状态 2 才允许重新登录，且必须是 .exit：SIGINT 的终止状态同样是 2。
+            sessionState.recordError(.serverShutdownRestart)
         }
 
         let action = sessionState.processFinished(
@@ -386,6 +399,11 @@ final class ConnectionSession: ObservableObject {
             if sessionState.state == .running {
                 resumeDeferredNetworkReconnect()
             }
+        case .serverShutdownRestart:
+            // Only an established connection can use the core's clean-restart
+            // exit; startup and stopping keep their existing handling.
+            guard sessionState.state == .running else { return }
+            serverShutdownRestartPending = true
         case .failure(let message, let error):
             sessionState.recordError(error)
             recordFailure(message)

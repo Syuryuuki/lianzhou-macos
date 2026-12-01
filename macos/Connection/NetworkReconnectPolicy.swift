@@ -19,8 +19,8 @@ enum ProcessFinishAction: Equatable, Sendable {
 
 /// Subset of the core error taxonomy that decides whether an ordinary exit is
 /// retried. AUTH_EXPIRED and OTHER are reconnectable in
-/// `core/connectionsessionstate.cpp`; authentication and configuration failures
-/// are not.
+/// `core/connectionsessionstate.cpp`; the verified clean-restart exit is
+/// reconnectable here. Authentication and configuration failures are not.
 enum CoreSessionError: Equatable, Sendable {
     case programNotFound
     case unknownStartup
@@ -35,6 +35,9 @@ enum CoreSessionError: Equatable, Sendable {
     case authNotAvailable
     case authExpired
     case other
+    /// The core printed the fixed clean-restart marker and exited with status 2
+    /// after an established connection. Recorded only when both are verified.
+    case serverShutdownRestart
 }
 
 /// Faithful port of `core/connectionsessionstate.cpp`.
@@ -164,7 +167,7 @@ struct ConnectionSessionState {
     var hasNetworkReconnect: Bool { networkReconnectPending }
 
     static func isReconnectable(_ error: CoreSessionError?) -> Bool {
-        error == .authExpired || error == .other
+        error == .authExpired || error == .other || error == .serverShutdownRestart
     }
 }
 

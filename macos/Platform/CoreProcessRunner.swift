@@ -7,12 +7,18 @@ final class CoreProcessRunner {
         case stdout, stderr
     }
 
+    /// 正常退出和信号终止可能上报相同的状态值，保留退出原因以便区分。
+    struct Termination: Sendable {
+        let status: Int32
+        let reason: Process.TerminationReason
+    }
+
     enum Event: Sendable {
         case bytes(Stream, Data)
         case endOfOutput(Stream)
         case warning(String)
         case callbackWriteFailed
-        case exited(Int32)
+        case exited(Termination)
     }
 
     static let maximumInputBytes = Int(PIPE_BUF)
@@ -26,7 +32,7 @@ final class CoreProcessRunner {
     private var readers: [Stream: (fd: Int32, source: any DispatchSourceRead)] = [:]
     private var callbackWriter: (any DispatchSourceWrite)?
     private var pendingCallback = Data()
-    private var exitStatus: Int32?
+    private var termination: Termination?
     private var didFinish = false
     private var stopRequested = false
 
@@ -52,8 +58,11 @@ final class CoreProcessRunner {
         process.standardOutput = output
         process.standardError = errorOutput
         process.terminationHandler = { [weak self] finished in
-            let status = finished.terminationStatus
-            DispatchQueue.main.async { [weak self] in self?.processExited(status) }
+            let termination = Termination(
+                status: finished.terminationStatus,
+                reason: finished.terminationReason
+            )
+            DispatchQueue.main.async { [weak self] in self?.processExited(termination) }
         }
         try process.run()
         watch(output.fileHandleForReading, stream: .stdout)
@@ -133,10 +142,10 @@ final class CoreProcessRunner {
     }
 
     private func terminate() {
-        guard exitStatus == nil, process.isRunning else { return }
+        guard termination == nil, process.isRunning else { return }
         _ = kill(process.processIdentifier, SIGTERM)
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
-            guard let self, self.exitStatus == nil, self.process.isRunning else { return }
+            guard let self, self.termination == nil, self.process.isRunning else { return }
             _ = kill(self.process.processIdentifier, SIGKILL)
         }
     }
@@ -183,8 +192,8 @@ final class CoreProcessRunner {
         finishIfDrained()
     }
 
-    private func processExited(_ status: Int32) {
-        exitStatus = status
+    private func processExited(_ termination: Termination) {
+        self.termination = termination
         clearCallbackWriter()
         try? input.fileHandleForWriting.close()
         finishIfDrained()
@@ -202,9 +211,9 @@ final class CoreProcessRunner {
     }
 
     private func finishIfDrained() {
-        guard !didFinish, readers.isEmpty, let exitStatus else { return }
+        guard !didFinish, readers.isEmpty, let termination else { return }
         didFinish = true
-        onEvent(runID, .exited(exitStatus))
+        onEvent(runID, .exited(termination))
     }
 
     deinit {
