@@ -743,9 +743,9 @@ private struct ConnectionLogView: View {
             HStack(spacing: 8) {
                 Toggle("自动换行", isOn: $wraps).toggleStyle(.checkbox)
                 Spacer(minLength: 0)
-                Button("复制") { copyToClipboard(lines.joined(separator: "\n")) }
+                Button("复制全部") { copyToClipboard(lines.joined(separator: "\n")) }
                     .disabled(lines.isEmpty)
-                    .accessibilityLabel("复制日志")
+                    .accessibilityLabel("复制全部日志")
                 Button("清空", action: onClear)
                     .disabled(lines.isEmpty)
                     .accessibilityLabel("清空显示的日志")
