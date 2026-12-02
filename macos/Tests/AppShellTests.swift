@@ -110,6 +110,58 @@ final class AppShellTests: XCTestCase {
     }
 
     @MainActor
+    func testLogTextCopiesMultilineSelectionAcrossLiveUpdates() throws {
+        let scrollView = LogTextScrollView()
+        scrollView.frame.size = CGSize(width: 660, height: 100)
+        let textView = try XCTUnwrap(scrollView.documentView as? LogTextView)
+        let rightClick = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero,
+                                                        modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let lines = ["旧日志", "第一行 😀", "第二行", "第三行"]
+        let selected = "第一行 😀\n第二行"
+        scrollView.update(lines: lines, wraps: true)
+        let selection = (textView.string as NSString).range(of: selected)
+        textView.setSelectedRange(selection)
+        XCTAssertEqual(textView.selectedRange(), selection)
+
+        scrollView.update(lines: lines + ["新增日志"], wraps: true)
+        XCTAssertEqual(textView.selectedRange(), selection)
+        let longLine = String(repeating: "长日志", count: 60)
+        scrollView.update(lines: Array(lines.dropFirst()) + ["新增日志", longLine], wraps: false)
+        scrollView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(textView.selectedRange(), (textView.string as NSString).range(of: selected))
+
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertTrue(textView.isSelectable)
+        XCTAssertTrue(scrollView.hasHorizontalScroller)
+        XCTAssertGreaterThan(textView.frame.width, scrollView.contentSize.width)
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: 40, y: clip.bounds.minY))
+        XCTAssertEqual(clip.bounds.minX, 40)
+        let menu = try XCTUnwrap(textView.menu(for: rightClick))
+        XCTAssertFalse(menu.allowsContextMenuPlugIns)
+        if #available(macOS 15.2, *) {
+            XCTAssertFalse(menu.automaticallyInsertsWritingToolsItems)
+        }
+        menu.update()
+        XCTAssertEqual(menu.items.map(\.title), ["复制"])
+        let copy = try XCTUnwrap(menu.item(withTitle: "复制"))
+        XCTAssertTrue(copy.isEnabled)
+        XCTAssertTrue(copy.target === textView)
+        XCTAssertEqual(copy.action, #selector(LogTextView.copy(_:)))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        textView.copySelection(to: pasteboard)
+        XCTAssertEqual(pasteboard.string(forType: .string), selected)
+
+        scrollView.update(lines: [], wraps: true)
+        XCTAssertEqual(textView.string, "")
+        XCTAssertEqual(textView.selectedRange().length, 0)
+        XCTAssertNil(textView.menu(for: rightClick))
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
+    }
+
+    @MainActor
     func testLogsAndStateStayWithTheProfileThatProducedThem() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
