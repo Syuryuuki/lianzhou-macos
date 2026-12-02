@@ -803,6 +803,71 @@ final class UpdateCheckerTests: XCTestCase {
                        "默认更新架构必须跟随编译切片")
     }
 
+    /// 手动检查只发布结果；新检查开始即清掉旧结果；只有自动检查发现新版本才弹提示。
+    @MainActor
+    func testAppStatePublishesUpdateResultAndOnlyAutomaticChecksNotify() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(directory: root, updateChecker: makeChecker(architecture: .current))
+        let installed = app.appVersion
+        XCTAssertFalse(installed.isEmpty, "测试宿主应带可识别的应用版本")
+
+        let architecture = UpdateChecker.Architecture.current
+        let upToDateResponse = try JSONSerialization.data(withJSONObject: [
+            release("v\(installed)", architectures: [architecture])
+        ])
+        let newer = nextVersion(after: installed)
+        let availableResponse = try JSONSerialization.data(withJSONObject: [
+            release("v\(newer)", architectures: [architecture])
+        ])
+        let expectedURL = try XCTUnwrap(URL(string:
+            "https://github.com/\(UpdateChecker.applicationRepository)/releases/download/"
+                + "v\(newer)/\(UpdateChecker.dmgName(version: newer, architecture: architecture))"))
+        let expected = UpdateChecker.AvailableUpdate(
+            version: newer, downloadURL: expectedURL, architecture: architecture
+        )
+
+        // 自动检查已是最新版本：发布 .upToDate，不弹提示。
+        StubURLProtocol.handler = { _ in (200, upToDateResponse, [:]) }
+        app.checkUpdates(manually: false)
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .upToDate)
+        XCTAssertNil(app.notice)
+
+        // 手动检查发现新版本：开始即清旧结果，完成后发布真实 enum，但不弹提示。
+        StubURLProtocol.handler = { _ in (200, availableResponse, [:]) }
+        app.checkUpdates()
+        XCTAssertNil(app.updateResult, "开始新检查时应立即清掉旧结果")
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .available(expected))
+        XCTAssertNil(app.notice, "手动检查不应弹提示")
+
+        // 检查失败：同样发布真实结果，并再次验证新检查会清掉上一次结果。
+        StubURLProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
+        app.checkUpdates()
+        XCTAssertNil(app.updateResult)
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .unavailable)
+        XCTAssertNil(app.notice)
+
+        // 自动检查重新发现新版本才弹提示。
+        StubURLProtocol.handler = { _ in (200, availableResponse, [:]) }
+        app.checkUpdates(manually: false)
+        XCTAssertNil(app.updateResult)
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .available(expected))
+        XCTAssertEqual(app.notice?.title, "有新版本")
+    }
+
+    private func nextVersion(after installed: String) -> String {
+        let core = installed.split(separator: "-").first.map(String.init) ?? installed
+        var components = core.split(separator: ".").compactMap { UInt64($0) }
+        guard components.count == 3 else { return "9.9.9" }
+        components[2] += 1
+        return components.map(String.init).joined(separator: ".")
+    }
+
     private func asset(
         name: String, tag: String, host: String = "github.com", state: String = "uploaded"
     ) -> [String: Any] {

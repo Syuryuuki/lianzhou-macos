@@ -7,6 +7,7 @@ struct AppPreferencesView: View {
     @ObservedObject var app: AppState
     @ObservedObject var store: ProfileStore
     @ObservedObject var loginItem: LoginItem
+    @Environment(\.colorScheme) private var colorScheme
     let onClose: () -> Void
 
     var body: some View {
@@ -147,15 +148,80 @@ struct AppPreferencesView: View {
                     .fixedSize()
             }
 
-            if let summary = app.updateSummary {
-                Text(summary)
-                    .font(.callout)
+            updateStatus
+        }
+    }
+
+    // MARK: - 更新结果
+
+    @ViewBuilder
+    private var updateStatus: some View {
+        if let update = app.updateResult {
+            switch update {
+            case .available(let release):
+                availableUpdateNotice(for: release)
+            case .upToDate:
+                upToDateNotice
+            case .noCompatibleRelease:
+                updateNote("GitHub Releases 暂无适用于这台 Mac 的安装包。")
+            case .accessDenied:
+                updateNote("暂时无法访问连舟的 GitHub 发行页。")
+            case .rateLimited:
+                updateNote("GitHub 暂时限制了请求次数，请稍后再试。")
+            case .invalidInstalledVersion:
+                updateNote("无法识别这份连舟的版本号。请从 GitHub Releases 下载试用包。")
+            case .unavailable:
+                updateNote("暂时无法从 GitHub 检查连舟更新，请稍后再试。")
+            }
+        }
+    }
+
+    private var upToDateNotice: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "checkmark.circle.fill")
+                .accessibilityHidden(true)
+            Text("当前已是最新可用版本")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption)
+        .foregroundStyle(upToDateColor)
+    }
+
+    /// 绿色只用于“已是最新”，其他结果一律用中性辅助色。
+    private var upToDateColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.49, green: 0.84, blue: 0.58)
+            : Color(red: 0.11, green: 0.44, blue: 0.23)
+    }
+
+    private func updateNote(_ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "info.circle")
+                .accessibilityHidden(true)
+            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    private func availableUpdateNotice(for release: UpdateChecker.AvailableUpdate) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(Color(nsColor: .controlAccentColor))
+                    .accessibilityHidden(true)
+                Text("发现新版 \(release.version)")
+                    .font(.callout.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-
-            if let release = app.availableAppUpdate {
-                updateActions(for: release)
-            }
+            updateActions(for: release)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(0.055))
         }
     }
 

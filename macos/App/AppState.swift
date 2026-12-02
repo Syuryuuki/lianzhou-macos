@@ -50,13 +50,12 @@ final class AppState: ObservableObject {
     @Published private(set) var isChangingProxy = false
     @Published private(set) var isQuitting = false
     @Published private(set) var isCheckingUpdates = false
-    @Published private(set) var updateSummary: String?
-    @Published private(set) var availableAppUpdate: UpdateChecker.AvailableUpdate?
+    @Published private(set) var updateResult: UpdateChecker.ApplicationUpdate?
 
     var showWindow: (() -> Void)?
 
     private let utilities = CoreUtilities()
-    private let updateChecker = UpdateChecker()
+    private let updateChecker: UpdateChecker
     private let updateInstaller = AppUpdateInstaller()
     private var stateObservation: AnyCancellable?
     private var scratchDirectory: URL?
@@ -85,10 +84,12 @@ final class AppState: ObservableObject {
     init(
         directory: URL,
         session injectedSession: ConnectionSession? = nil,
-        store injectedStore: ProfileStore? = nil
+        store injectedStore: ProfileStore? = nil,
+        updateChecker injectedUpdateChecker: UpdateChecker? = nil
     ) {
         session = injectedSession ?? ConnectionSession()
         store = injectedStore ?? ProfileStore(directory: directory)
+        updateChecker = injectedUpdateChecker ?? UpdateChecker()
         proxy = SystemProxyController(storageDirectory: directory.appendingPathComponent("SystemProxy", isDirectory: true))
         logDirectory = directory.appendingPathComponent("Logs", isDirectory: true)
         let logger = AppLogger(directory: logDirectory)
@@ -431,11 +432,16 @@ final class AppState: ObservableObject {
         availableAppUpdate?.appcastURL != nil && updateInstaller.hasPublicKey
     }
 
+    /// 供安装许可和安装动作使用；对外只发布完整检查结果。
+    private var availableAppUpdate: UpdateChecker.AvailableUpdate? {
+        guard case .available(let release) = updateResult else { return nil }
+        return release
+    }
+
     func checkUpdates(manually: Bool = true) {
         guard !isCheckingUpdates, !isQuitting else { return }
         isCheckingUpdates = true
-        updateSummary = nil
-        availableAppUpdate = nil
+        updateResult = nil
         updateTask = Task { [self] in
             defer {
                 isCheckingUpdates = false
@@ -444,36 +450,20 @@ final class AppState: ObservableObject {
             }
             let update = await updateChecker.check(installedAppVersion: appVersion)
             guard !Task.isCancelled else { return }
+            updateResult = update
 
-            switch update {
-            case .available(let release):
-                availableAppUpdate = release
-                let releaseName = "\(Self.displayName) \(release.version)"
-                updateSummary = "\(releaseName) 可下载。"
-
-                guard !manually, !isQuitting, notice == nil, session.prompt == nil else { return }
-                if canInstallAvailableAppUpdate {
-                    let message = session.isActive
-                        ? "\(releaseName)\n安装时会断开当前 VPN，连舟随后会重新打开。"
-                        : releaseName
-                    notice = Notice(title: "有新版本", message: message, actionTitle: "查看并安装更新…",
-                                    action: { [weak self] in self?.installAvailableAppUpdate() })
-                } else {
-                    notice = Notice(title: "有新版本", message: releaseName, actionTitle: "从 GitHub 下载 DMG",
-                                    action: { _ = NSWorkspace.shared.open(release.downloadURL) })
-                }
-            case .upToDate:
-                updateSummary = "连舟已是当前可用的最新版本。"
-            case .noCompatibleRelease:
-                updateSummary = "GitHub Releases 暂无适用于这台 Mac 的安装包。"
-            case .accessDenied:
-                updateSummary = "暂时无法访问连舟的 GitHub 发行页。"
-            case .rateLimited:
-                updateSummary = "GitHub 暂时限制了请求次数，请稍后再试。"
-            case .invalidInstalledVersion:
-                updateSummary = "无法识别这份连舟的版本号。请从 GitHub Releases 下载试用包。"
-            case .unavailable:
-                updateSummary = "暂时无法从 GitHub 检查连舟更新，请稍后再试。"
+            guard case .available(let release) = update else { return }
+            let releaseName = "\(Self.displayName) \(release.version)"
+            guard !manually, !isQuitting, notice == nil, session.prompt == nil else { return }
+            if canInstallAvailableAppUpdate {
+                let message = session.isActive
+                    ? "\(releaseName)\n安装时会断开当前 VPN，连舟随后会重新打开。"
+                    : releaseName
+                notice = Notice(title: "有新版本", message: message, actionTitle: "查看并安装更新…",
+                                action: { [weak self] in self?.installAvailableAppUpdate() })
+            } else {
+                notice = Notice(title: "有新版本", message: releaseName, actionTitle: "从 GitHub 下载 DMG",
+                                action: { _ = NSWorkspace.shared.open(release.downloadURL) })
             }
         }
     }
