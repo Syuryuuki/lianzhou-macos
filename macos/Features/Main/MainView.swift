@@ -20,10 +20,6 @@ struct MainView: View {
         }
     }
 
-    private enum DetailSection: Hashable {
-        case logs
-    }
-
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var app: AppState
     @ObservedObject private var session: ConnectionSession
@@ -55,6 +51,8 @@ struct MainView: View {
             }
             .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
         }
+        // 代理待恢复时，主窗口需要容纳恢复提示、连接错误和日志工具栏。
+        .frame(minWidth: 730, minHeight: proxy.status == .recoveryNeeded ? 575 : 500)
         .background(colorScheme == .light
                     ? Color(red: 246.0 / 255, green: 247.0 / 255, blue: 249.0 / 255)
                     : Color(nsColor: .windowBackgroundColor))
@@ -242,49 +240,27 @@ struct MainView: View {
     }
 
     private var profileDetail: some View {
-        ScrollViewReader { reader in
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 16) {
-                    detailHeader
-                    connectionOverview {
-                        if showsLogs {
-                            reader.scrollTo(DetailSection.logs, anchor: .top)
-                        } else {
-                            showsLogs = true
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                detailHeader
+                connectionOverview { showsLogs = true }
+                connectionOptions
+                if !server.isEmpty || proxy.status != .inactive {
+                    proxySummary
                 }
-                .padding([.horizontal, .top], 24)
-
-                GeometryReader { geometry in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            connectionOptions
-                            if !server.isEmpty || proxy.status != .inactive {
-                                proxySummary
-                            }
-                            Divider()
-                            ConnectionLogView(
-                                lines: app.selectedLogs,
-                                directory: app.logDirectory,
-                                onClear: app.clearSelectedLogs,
-                                height: max(144, geometry.size.height - 64),
-                                isExpanded: $showsLogs
-                            )
-                            .id(DetailSection.logs)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding([.horizontal, .bottom], 24)
-                    }
-                    .onChange(of: showsLogs) { expanded in
-                        if expanded {
-                            DispatchQueue.main.async { reader.scrollTo(DetailSection.logs, anchor: .top) }
-                        }
-                    }
-                }
+                Divider()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+
+            ConnectionLogView(
+                lines: app.selectedLogs,
+                directory: app.logDirectory,
+                onClear: app.clearSelectedLogs,
+                isExpanded: $showsLogs
+            )
         }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var detailHeader: some View {
@@ -735,18 +711,30 @@ private struct ConnectionLogView: View {
     let lines: [String]
     let directory: URL
     let onClear: () -> Void
-    let height: CGFloat
     @Binding var isExpanded: Bool
 
     @State private var wraps = true
 
     var body: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
-            logContent.padding(.top, 8)
-        } label: {
-            Text("连接日志")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("连接日志")
+                        .font(.headline)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("连接日志")
+            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+            .accessibilityAddTraits(.isHeader)
+
+            if isExpanded { logContent }
         }
     }
 
@@ -755,9 +743,9 @@ private struct ConnectionLogView: View {
             HStack(spacing: 8) {
                 Toggle("自动换行", isOn: $wraps).toggleStyle(.checkbox)
                 Spacer(minLength: 0)
-                Button("复制") { copyToClipboard(lines.joined(separator: "\n")) }
+                Button("复制全部") { copyToClipboard(lines.joined(separator: "\n")) }
                     .disabled(lines.isEmpty)
-                    .accessibilityLabel("复制日志")
+                    .accessibilityLabel("复制全部日志")
                 Button("清空", action: onClear)
                     .disabled(lines.isEmpty)
                     .accessibilityLabel("清空显示的日志")
@@ -767,41 +755,160 @@ private struct ConnectionLogView: View {
                     Label("日志文件夹", systemImage: "folder")
                 }
             }
-            ScrollViewReader { reader in
-                ScrollView(wraps ? .vertical : [.vertical, .horizontal]) {
+            SelectableLogText(lines: lines, wraps: wraps)
+                .overlay(alignment: .topLeading) {
                     if lines.isEmpty {
                         Text("暂无连接日志")
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                                Text(line)
-                                    .font(.system(.callout, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: !wraps, vertical: true)
-                                    .id(index)
-                            }
-                        }
+                            .padding(12)
+                            .allowsHitTesting(false)
                     }
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .frame(height: height)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .onAppear {
-                    // 折叠内容重新进入布局后，再定位已有日志的最后一行。
-                    if let index = lines.indices.last {
-                        DispatchQueue.main.async { reader.scrollTo(index, anchor: .bottom) }
-                    }
-                }
-                .onChange(of: lines) { updated in
-                    if let index = updated.indices.last { reader.scrollTo(index, anchor: .bottom) }
-                }
-                .accessibilityLabel("当前配置的连接日志")
-            }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .controlSize(.small)
+    }
+}
+
+@MainActor
+private struct SelectableLogText: NSViewRepresentable {
+    let lines: [String]
+    let wraps: Bool
+
+    func makeNSView(context: Context) -> LogTextScrollView { LogTextScrollView() }
+
+    func updateNSView(_ scrollView: LogTextScrollView, context: Context) {
+        scrollView.update(lines: lines, wraps: wraps)
+    }
+}
+
+@MainActor
+final class LogTextScrollView: NSScrollView {
+    private let textView = LogTextView(usingTextLayoutManager: false)
+    private var lines: [String] = []
+    private var scrollsToEnd = false
+    private let textAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+        .foregroundColor: NSColor.textColor,
+    ]
+
+    init() {
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        textView.drawsBackground = false
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isVerticallyResizable = true
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.setAccessibilityLabel("当前配置的连接日志")
+        documentView = textView
+        setWrapping(true)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func update(lines newLines: [String], wraps: Bool) {
+        if hasHorizontalScroller == wraps { setWrapping(wraps) }
+        guard newLines != lines, let storage = textView.textStorage else { return }
+
+        let selection = textView.selectedRange()
+        // 日志达到上限时会丢弃最早的行。保留仍在缓冲区里的选字。
+        let firstKeptLine = lines.indices.first { index in
+            let suffix = lines[index...]
+            return newLines.count >= suffix.count && newLines.prefix(suffix.count).elementsEqual(suffix)
+        } ?? lines.endIndex
+        let keptCount = lines.count - firstKeptLine
+        let removedLength = keptCount == 0 ? storage.length : lines.prefix(firstKeptLine).reduce(0) {
+            $0 + $1.utf16.count + 1
+        }
+        let addedLines = newLines.dropFirst(keptCount)
+        let separator = keptCount > 0 && !addedLines.isEmpty ? "\n" : ""
+        let addedText = NSAttributedString(string: separator + addedLines.joined(separator: "\n"),
+                                           attributes: textAttributes)
+        storage.beginEditing()
+        storage.deleteCharacters(in: NSRange(location: 0, length: removedLength))
+        storage.append(addedText)
+        storage.endEditing()
+        lines = newLines
+        needsLayout = true
+
+        if selection.length > 0, NSMaxRange(selection) > removedLength {
+            let start = max(0, selection.location - removedLength)
+            let end = NSMaxRange(selection) - removedLength
+            let retained = NSRange(location: start, length: end - start)
+            textView.setSelectedRange(retained)
+            if removedLength > 0 { textView.scrollRangeToVisible(retained) }
+        } else {
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            scrollsToEnd = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard contentSize.height > 0, let container = textView.textContainer,
+              let manager = textView.layoutManager else { return }
+        if hasHorizontalScroller || scrollsToEnd {
+            manager.ensureLayout(for: container)
+        }
+        if hasHorizontalScroller {
+            let width = ceil(manager.usedRect(for: container).maxX) + 2 * textView.textContainerInset.width
+            let size = NSSize(width: max(contentSize.width, width), height: textView.frame.height)
+            if textView.frame.size != size { textView.setFrameSize(size) }
+        }
+        guard scrollsToEnd else { return }
+        scrollsToEnd = false
+        guard textView.selectedRange().length == 0 else { return }
+        let bottom = max(0, textView.frame.height - contentSize.height)
+        contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: bottom))
+        reflectScrolledClipView(contentView)
+    }
+
+    private func setWrapping(_ wraps: Bool) {
+        hasHorizontalScroller = !wraps
+        textView.isHorizontallyResizable = !wraps
+        textView.autoresizingMask = wraps ? [.width] : []
+        textView.textContainer?.widthTracksTextView = wraps
+        textView.textContainer?.heightTracksTextView = false
+        textView.textContainer?.containerSize = NSSize(width: wraps ? contentSize.width : .greatestFiniteMagnitude,
+                                                        height: .greatestFiniteMagnitude)
+        textView.setFrameSize(NSSize(width: contentSize.width, height: textView.frame.height))
+        needsLayout = true
+    }
+}
+
+@MainActor
+final class LogTextView: NSTextView {
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard selectedRange().length > 0 else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.allowsContextMenuPlugIns = false
+        if #available(macOS 15.2, *) {
+            menu.automaticallyInsertsWritingToolsItems = false
+        }
+        let copy = menu.addItem(withTitle: "复制", action: #selector(LogTextView.copy(_:)), keyEquivalent: "")
+        copy.target = self
+        return menu
+    }
+
+    override func copy(_ sender: Any?) {
+        copySelection(to: .general)
+    }
+
+    func copySelection(to pasteboard: NSPasteboard) {
+        let selection = selectedRange()
+        guard selection.length > 0 else { return }
+        let text = (string as NSString).substring(with: selection)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 }
 

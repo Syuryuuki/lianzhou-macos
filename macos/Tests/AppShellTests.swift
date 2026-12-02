@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import EZ4Connect
 
@@ -88,6 +89,76 @@ final class AppShellTests: XCTestCase {
         controller.handleClick(try click(at: otherStart + 0.01, type: .rightMouseUp), openMenu: openMenu)
         XCTAssertEqual(menuOpenCount, 1)
         XCTAssertEqual(windowOpenCount, 1)
+    }
+
+    @MainActor
+    func testMainWindowReservesExtraHeightForProxyRecovery() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let proposal = CGSize(width: 730, height: 0)
+        let normal = MainWindowController(app: AppState(directory: directory))
+        let normalHost = try XCTUnwrap(normal.window?.contentViewController as? NSHostingController<MainView>)
+        XCTAssertEqual(normalHost.sizeThatFits(in: proposal).height, 500)
+
+        let journal = ProxyJournalStore(directory: directory.appendingPathComponent("SystemProxy"))
+        try journal.save(ProxyJournal(schemaVersion: ProxyJournal.currentSchemaVersion,
+                                      installID: journal.installID, leaseID: UUID().uuidString,
+                                      phase: .prepared, records: []))
+        let recovery = MainWindowController(app: AppState(directory: directory))
+        let recoveryHost = try XCTUnwrap(recovery.window?.contentViewController as? NSHostingController<MainView>)
+        XCTAssertEqual(recoveryHost.sizeThatFits(in: proposal).height, 575)
+    }
+
+    @MainActor
+    func testLogTextCopiesMultilineSelectionAcrossLiveUpdates() throws {
+        let scrollView = LogTextScrollView()
+        scrollView.frame.size = CGSize(width: 660, height: 100)
+        let textView = try XCTUnwrap(scrollView.documentView as? LogTextView)
+        let rightClick = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero,
+                                                        modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let lines = ["旧日志", "第一行 😀", "第二行", "第三行"]
+        let selected = "第一行 😀\n第二行"
+        scrollView.update(lines: lines, wraps: true)
+        let selection = (textView.string as NSString).range(of: selected)
+        textView.setSelectedRange(selection)
+        XCTAssertEqual(textView.selectedRange(), selection)
+
+        scrollView.update(lines: lines + ["新增日志"], wraps: true)
+        XCTAssertEqual(textView.selectedRange(), selection)
+        let longLine = String(repeating: "长日志", count: 60)
+        scrollView.update(lines: Array(lines.dropFirst()) + ["新增日志", longLine], wraps: false)
+        scrollView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(textView.selectedRange(), (textView.string as NSString).range(of: selected))
+
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertTrue(textView.isSelectable)
+        XCTAssertTrue(scrollView.hasHorizontalScroller)
+        XCTAssertGreaterThan(textView.frame.width, scrollView.contentSize.width)
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: 40, y: clip.bounds.minY))
+        XCTAssertEqual(clip.bounds.minX, 40)
+        let menu = try XCTUnwrap(textView.menu(for: rightClick))
+        XCTAssertFalse(menu.allowsContextMenuPlugIns)
+        if #available(macOS 15.2, *) {
+            XCTAssertFalse(menu.automaticallyInsertsWritingToolsItems)
+        }
+        menu.update()
+        XCTAssertEqual(menu.items.map(\.title), ["复制"])
+        let copy = try XCTUnwrap(menu.item(withTitle: "复制"))
+        XCTAssertTrue(copy.isEnabled)
+        XCTAssertTrue(copy.target === textView)
+        XCTAssertEqual(copy.action, #selector(LogTextView.copy(_:)))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        textView.copySelection(to: pasteboard)
+        XCTAssertEqual(pasteboard.string(forType: .string), selected)
+
+        scrollView.update(lines: [], wraps: true)
+        XCTAssertEqual(textView.string, "")
+        XCTAssertEqual(textView.selectedRange().length, 0)
+        XCTAssertNil(textView.menu(for: rightClick))
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
     }
 
     @MainActor

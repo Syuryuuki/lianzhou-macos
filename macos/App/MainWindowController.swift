@@ -15,9 +15,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
-        let hostingController = NSHostingController(
-            rootView: MainView(app: app).frame(minWidth: 730, minHeight: 500)
-        )
+        let hostingController = NSHostingController(rootView: MainView(app: app))
         hostingController.sizingOptions = .minSize
         window.contentViewController = hostingController
         window.setContentSize(initialSize)
