@@ -190,12 +190,17 @@ struct ConnectionSettingsView: View {
                 }
                 footnote("预览版不提供开启入口；旧配置若已开启，可在此关闭。")
             }
-            Group {
-                Toggle("设置路由（TUN）", isOn: $profile.tunnel.addRoute)
-                Toggle("DNS 劫持（TUN）", isOn: $profile.tunnel.dnsHijack)
-                Toggle("Fake IP（仅 aTrust TUN）", isOn: $profile.tunnel.fakeIP)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("设置路由（TUN）", isOn: $profile.tunnel.addRoute)
+                    Toggle("DNS 劫持（TUN）", isOn: $profile.tunnel.dnsHijack)
+                    Toggle("Fake IP（仅 aTrust TUN）", isOn: $profile.tunnel.fakeIP)
+                }
+                .disabled(true)
+            } label: {
+                Text("兼容子选项（当前版本不执行）")
+                    .foregroundStyle(.secondary)
             }
-            .disabled(true)
         } header: {
             Text("TUN（预览版不启动）")
         } footer: {
@@ -227,9 +232,16 @@ struct ConnectionSettingsView: View {
             .help("在主窗口开启「定时保活」后使用此设置。")
             Toggle("忽略服务器配置", isOn: $profile.behavior.disableServerConfig)
             if profile.vpnProtocol == .easyConnect {
-                Toggle("禁用多线（不自动选择线路）", isOn: $profile.behavior.disableMultiLine)
-                Toggle("禁用 ZJU 默认配置", isOn: $profile.behavior.disableZJUConfig)
-                Toggle("跳过域名资源", isOn: $profile.behavior.skipDomainResource)
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("禁用多线（不自动选择线路）", isOn: $profile.behavior.disableMultiLine)
+                        Toggle("禁用 ZJU 默认配置", isOn: $profile.behavior.disableZJUConfig)
+                        Toggle("跳过域名资源", isOn: $profile.behavior.skipDomainResource)
+                    }
+                } label: {
+                    Text("EasyConnect 兼容选项")
+                        .foregroundStyle(.secondary)
+                }
             }
         } header: {
             Text("核心行为与兼容性")

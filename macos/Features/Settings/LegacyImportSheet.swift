@@ -29,7 +29,10 @@ struct LegacyImportSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            SettingsSheetHeader(
+                title: "导入旧版配置",
+                subtitle: "从旧版 Qt 配置目录或单个 INI 生成新版配置。旧文件不会被改写；导入后可在主窗口继续编辑和保存。"
+            )
             if didImport {
                 importResultBanner
             }
@@ -59,29 +62,7 @@ struct LegacyImportSheet: View {
         .frame(width: 720, height: 700)
     }
 
-    // MARK: - 标题与底栏
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Image(systemName: "square.and.arrow.down")
-                    .foregroundStyle(Color(nsColor: .systemBlue))
-                Text("导入旧版配置")
-                    .font(.title2.weight(.semibold))
-                Spacer()
-                Text("只读读取旧文件")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            Text("从旧版 Qt 配置目录或单个 INI 生成新版配置。旧文件不会被改写；导入后可在主窗口继续编辑和保存。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 6)
-    }
+    // MARK: - 底栏
 
     private var footer: some View {
         VStack(spacing: 0) {
@@ -99,7 +80,7 @@ struct LegacyImportSheet: View {
                         Spacer(minLength: 0)
                     }
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     if isLoadingPreview || isImporting {
                         ProgressView()
                             .controlSize(.small)
@@ -197,10 +178,12 @@ struct LegacyImportSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button(sourceURL == nil ? "选择…" : "更换…") {
-                    chooseSource()
+                if preview != nil {
+                    Button(sourceURL == nil ? "选择…" : "更换…") {
+                        chooseSource()
+                    }
+                    .disabled(isImporting)
                 }
-                .disabled(isImporting)
             }
 
             HStack(alignment: .top, spacing: 10) {
@@ -395,7 +378,7 @@ struct LegacyImportSheet: View {
 
     private func conflictsSection(for preview: LegacyPreview) -> some View {
         Section {
-            Text("以下名称与新版现有配置或本次导入的其他项重名。请为冲突项改名，或勾选“跳过”。")
+            Text("以下名称与新版现有配置或本次导入的其他项重名。请填写新名称，或勾选“跳过”不导入该项。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -405,7 +388,7 @@ struct LegacyImportSheet: View {
                 }
             }
         } header: {
-            Text("同名处理")
+            Text("重名处理")
         } footer: {
             Text("名称比较忽略大小写和重音。确认时会再次校验；仍有重名时不会写入任何配置。")
                 .font(.caption)

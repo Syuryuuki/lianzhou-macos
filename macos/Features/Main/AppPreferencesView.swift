@@ -10,12 +10,7 @@ struct AppPreferencesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("应用偏好")
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 24)
-                .padding(.top, 20)
+            SettingsSheetHeader(title: "应用偏好")
 
             ViewThatFits(in: .vertical) {
                 settings.fixedSize(horizontal: false, vertical: true)
@@ -36,7 +31,7 @@ struct AppPreferencesView: View {
             launchSettings
             versionSettings
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 20)
         .padding(.vertical, 16)
     }
 
@@ -71,7 +66,7 @@ struct AppPreferencesView: View {
             }
             .toggleStyle(.switch)
             .padding(.horizontal, 12)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .settingsCard()
         }
     }
 
@@ -121,7 +116,7 @@ struct AppPreferencesView: View {
                 }
             }
             .padding(12)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .settingsCard()
         }
     }
 
@@ -149,7 +144,7 @@ struct AppPreferencesView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             if let url = URL(string: "https://github.com/\(UpdateChecker.applicationRepository)") {
                 Link("项目主页", destination: url)
                 Link("应用发行版", destination: url.appendingPathComponent("releases"))
@@ -161,7 +156,19 @@ struct AppPreferencesView: View {
             Button("完成", action: onClose).keyboardShortcut(.defaultAction)
         }
         .font(.callout)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+}
+
+private extension View {
+    /// 偏好页两处设置卡片共用轻系统描边，保持系统分组观感，不做自绘控件。
+    func settingsCard() -> some View {
+        background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
     }
 }

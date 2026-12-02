@@ -20,6 +20,11 @@ struct MainView: View {
         }
     }
 
+    private enum DetailSection: Hashable {
+        case logs
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var app: AppState
     @ObservedObject private var session: ConnectionSession
     @ObservedObject private var store: ProfileStore
@@ -28,6 +33,7 @@ struct MainView: View {
     @State private var panel: Panel?
     @State private var copyDraft: AppState.Draft?
     @State private var newProfileName = ""
+    @State private var showsLogs = false
 
     init(app: AppState) {
         self.app = app
@@ -39,7 +45,7 @@ struct MainView: View {
     var body: some View {
         HSplitView {
             sidebar
-                .frame(minWidth: 192, idealWidth: 224, maxWidth: 244, maxHeight: .infinity)
+                .frame(minWidth: 176, idealWidth: 200, maxWidth: 208, maxHeight: .infinity)
             Group {
                 if currentSelection == nil {
                     emptyDetail
@@ -49,7 +55,9 @@ struct MainView: View {
             }
             .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(colorScheme == .light
+                    ? Color(red: 246.0 / 255, green: 247.0 / 255, blue: 249.0 / 255)
+                    : Color(nsColor: .windowBackgroundColor))
         .sheet(item: presentedPanel) { selection in
             panelContent(selection)
                 .alert(item: $app.notice, content: alert)
@@ -78,16 +86,18 @@ struct MainView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
+            HStack {
                 Text("配置")
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
                 Button(action: createProfile) {
                     Label("新建配置", systemImage: "plus")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("新建配置")
+                .help("新建配置（⌘N）")
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!app.canEditProfile)
             }
@@ -139,7 +149,9 @@ struct MainView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
         }
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .background(colorScheme == .light
+                    ? Color(red: 237.0 / 255, green: 240.0 / 255, blue: 244.0 / 255)
+                    : Color(nsColor: .underPageBackgroundColor))
     }
 
     private func profileRow(title: String, subtitle: String, selected: Bool) -> some View {
@@ -230,42 +242,74 @@ struct MainView: View {
     }
 
     private var profileDetail: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            detailHeader
-            connectionOverview
-            if !server.isEmpty || proxy.status != .inactive {
-                proxySummary
+        ScrollViewReader { reader in
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
+                    detailHeader
+                    connectionOverview {
+                        if showsLogs {
+                            reader.scrollTo(DetailSection.logs, anchor: .top)
+                        } else {
+                            showsLogs = true
+                        }
+                    }
+                }
+                .padding([.horizontal, .top], 24)
+
+                GeometryReader { geometry in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            connectionOptions
+                            if !server.isEmpty || proxy.status != .inactive {
+                                proxySummary
+                            }
+                            Divider()
+                            ConnectionLogView(
+                                lines: app.selectedLogs,
+                                directory: app.logDirectory,
+                                onClear: app.clearSelectedLogs,
+                                height: max(144, geometry.size.height - 64),
+                                isExpanded: $showsLogs
+                            )
+                            .id(DetailSection.logs)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding([.horizontal, .bottom], 24)
+                    }
+                    .onChange(of: showsLogs) { expanded in
+                        if expanded {
+                            DispatchQueue.main.async { reader.scrollTo(DetailSection.logs, anchor: .top) }
+                        }
+                    }
+                }
             }
-            Divider()
-            ConnectionLogView(lines: app.selectedLogs, directory: app.logDirectory, onClear: app.clearSelectedLogs)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var detailHeader: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(profileTitle)
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: 24, weight: .semibold))
                     .lineLimit(1)
                     .help(profileTitle)
                     .accessibilityAddTraits(.isHeader)
-                HStack(spacing: 10) {
-                    Text(protocolTitle(app.profile.vpnProtocol))
-                        .font(.callout.weight(.medium))
-                        .fixedSize()
-                    if server.isEmpty {
-                        Text("尚未填写服务器")
-                    } else {
-                        Text(serverEndpoint)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(serverEndpoint)
-                    }
+                Text(protocolTitle(app.profile.vpnProtocol))
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.secondary)
+                if server.isEmpty {
+                    Text("尚未填写服务器")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(serverEndpoint)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(serverEndpoint)
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
             }
             .layoutPriority(1)
             Spacer(minLength: 0)
@@ -274,22 +318,11 @@ struct MainView: View {
     }
 
     private var profileActions: some View {
-        let outline = RoundedRectangle(cornerRadius: 8)
-        return HStack(spacing: 0) {
-            Button(action: editProfile) {
-                Text("编辑配置")
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Divider().frame(height: 16)
+        HStack(spacing: 8) {
+            Button("编辑配置", action: editProfile)
+                .buttonStyle(.bordered)
             profileMenu
         }
-        .font(.callout.weight(.medium))
-        .background(Color(nsColor: .controlBackgroundColor), in: outline)
-        .overlay { outline.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1).allowsHitTesting(false) }
         .fixedSize()
         .disabled(!app.canEditProfile)
     }
@@ -323,9 +356,13 @@ struct MainView: View {
         .help("配置操作")
     }
 
-    private var connectionOverview: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 12) {
+    private func connectionOverview(showLogs: @escaping () -> Void) -> some View {
+        let error = session.isActive ? nil : app.selectedConnectionError
+        let canShowLogs = (error != nil || connectionState == .failed || connectionState == .interrupted)
+            && !app.selectedLogs.isEmpty
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
                 statusIcon
                 VStack(alignment: .leading, spacing: 4) {
                     Text(status.title)
@@ -337,28 +374,43 @@ struct MainView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 6)
+                .frame(minHeight: 42, alignment: .leading)
+                Spacer(minLength: 0)
                 connectionAction
                     .controlSize(.large)
                     .fixedSize()
+                    .frame(width: 104, height: 42)
+            }
+            if proxy.status == .recoveryNeeded || error != nil || canShowLogs {
+                Divider()
             }
             if proxy.status == .recoveryNeeded {
-                Divider()
                 proxyRecovery
-            } else if let error = app.selectedConnectionError, !session.isActive {
-                Text(error)
-                    .font(.callout)
-                    .foregroundStyle(status.tone.color)
-                    .textSelection(.enabled)
-                    .lineLimit(3)
-                    .help(error)
             }
-            Divider()
-            connectionOptions
+            if error != nil || canShowLogs {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let error {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color(nsColor: .systemRed))
+                            .accessibilityHidden(true)
+                        Text(verbatim: error)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(error)
+                    }
+                    Spacer(minLength: 0)
+                    if canShowLogs {
+                        Button("查看日志", action: showLogs)
+                            .fixedSize()
+                    }
+                }
+            }
         }
-        .padding(13)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .background(statusBackground, in: RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
@@ -367,37 +419,52 @@ struct MainView: View {
     }
 
     private var connectionOptions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 20) {
-                reconnectOptions
-                keepAliveOption
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                reconnectOptions
-                keepAliveOption
-            }
-        }
-        .font(.callout)
-        .controlSize(.small)
-        .toggleStyle(.switch)
-        .disabled(!app.canEditProfile)
-        .help(session.isActive ? "断开连接后可修改" : "设置用于下次连接")
-    }
-
-    private var reconnectOptions: some View {
-        HStack(spacing: 20) {
-            Toggle("切换网络后重连", isOn: connectionOptionBinding(\.networkReconnect))
-            Toggle("连接失败时自动重试", isOn: connectionOptionBinding(\.autoReconnect))
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var keepAliveOption: some View {
-        Toggle("定时保活", isOn: Binding(
+        let network = Toggle("切换网络后重连", isOn: connectionOptionBinding(\.networkReconnect))
+            .fixedSize()
+        let retry = Toggle("连接失败时自动重试", isOn: connectionOptionBinding(\.autoReconnect))
+            .fixedSize()
+        let keepAlive = Toggle("定时保活", isOn: Binding(
             get: { !app.profile.behavior.disableKeepAlive },
             set: { app.setConnectionOption(\.behavior.disableKeepAlive, value: !$0) }
         ))
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("连接设置")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 18) {
+                    network
+                    retry
+                    keepAlive
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 18) {
+                        network
+                        retry
+                    }
+                    keepAlive
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    network
+                    HStack(spacing: 18) {
+                        retry
+                        keepAlive
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    network
+                    retry
+                    keepAlive
+                }
+            }
+            .font(.callout)
+            .controlSize(.small)
+            .toggleStyle(.switch)
+            .disabled(!app.canEditProfile)
+            .help(session.isActive ? "断开连接后可修改" : "设置用于下次连接")
+        }
     }
 
     private func connectionOptionBinding(_ keyPath: WritableKeyPath<ConnectionProfile, Bool>) -> Binding<Bool> {
@@ -406,14 +473,24 @@ struct MainView: View {
 
     private var proxyRecovery: some View {
         HStack(spacing: 10) {
-            Label("恢复上次的系统代理设置后才能连接。", systemImage: "exclamationmark.circle")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Label {
+                Text("恢复上次的系统代理设置后才能连接。")
+                    .font(.callout.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color(nsColor: .systemOrange))
+                    .accessibilityHidden(true)
+            }
             Spacer(minLength: 0)
             Button("恢复系统代理", action: app.restoreProxy)
                 .disabled(app.isChangingProxy)
                 .fixedSize()
         }
+    }
+
+    private var statusBackground: Color {
+        colorScheme == .light ? .white : Color(nsColor: .controlBackgroundColor)
     }
 
     private var statusIcon: some View {
@@ -433,7 +510,7 @@ struct MainView: View {
             .frame(width: 16, height: 16)
             .background(status.tone.color, in: Circle())
             .overlay {
-                Circle().strokeBorder(Color(nsColor: .controlBackgroundColor), lineWidth: 1.5)
+                Circle().strokeBorder(statusBackground, lineWidth: 1.5)
             }
             .offset(x: 2, y: 2)
             .accessibilityHidden(true)
@@ -449,7 +526,8 @@ struct MainView: View {
             if !app.hasConnectionDetails { return "请检查登录信息和端口。" }
             return nil
         case .running:
-            return proxy.status == .active ? "系统代理已启用" : "本地代理可用"
+            if proxy.status == .active { return "系统代理已启用" }
+            return app.proxyAddresses.isEmpty ? "代理端口由系统分配" : "本地代理可用"
         case .starting, .stopping, .reconnecting:
             return nil
         }
@@ -460,21 +538,24 @@ struct MainView: View {
         switch connectionState {
         case .disconnected, .failed, .interrupted:
             if app.canEditProfile && !app.hasConnectionDetails && proxy.status != .recoveryNeeded {
-                Button("补全配置", action: editProfile)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                Button(action: editProfile) {
+                    Text("补全配置").frame(minWidth: 64)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             } else {
-                Button(connectionState == .disconnected ? "连接" : "重新连接", action: app.connect)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!app.canConnect)
+                Button(action: app.connect) {
+                    Text(connectionState == .disconnected ? "连接" : "重新连接").frame(minWidth: 64)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!app.canConnect)
             }
-        case .starting, .reconnecting:
-            Button("取消连接", action: app.disconnect)
-                .buttonStyle(.bordered)
-        case .running:
-            Button("断开连接", action: app.disconnect)
-                .buttonStyle(.bordered)
+        case .starting, .reconnecting, .running:
+            Button(action: app.disconnect) {
+                Text(connectionState == .running ? "断开连接" : "取消连接").frame(minWidth: 64)
+            }
+            .buttonStyle(.bordered)
         case .stopping:
             ProgressView()
                 .controlSize(.small)
@@ -483,15 +564,23 @@ struct MainView: View {
     }
 
     private var proxySummary: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let addresses = app.proxyAddresses
+        let liveAddresses = addresses.split(separator: "\n")
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("本地代理")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
+                if connectionState != .running, !server.isEmpty {
+                    Text("已配置")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
-                if !app.proxyAddresses.isEmpty {
+                if !addresses.isEmpty {
                     Button {
-                        copyToClipboard(app.proxyAddresses)
+                        copyToClipboard(addresses)
                     } label: {
                         Label("复制地址", systemImage: "doc.on.doc")
                     }
@@ -499,29 +588,38 @@ struct MainView: View {
                 if connectionState == .running || proxy.status != .inactive { proxyMenu }
             }
             if !server.isEmpty {
-                HStack(spacing: 18) {
-                    proxyEndpoint("HTTP", port: app.profile.httpPort)
-                    proxyEndpoint("SOCKS5", port: app.profile.socksPort)
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                    proxyEndpoint("HTTP", port: app.profile.httpPort, liveAddresses: liveAddresses)
+                    proxyEndpoint("SOCKS5", port: app.profile.socksPort, liveAddresses: liveAddresses)
                 }
             }
         }
         .controlSize(.small)
     }
 
-    private func proxyEndpoint(_ scheme: String, port: Int) -> some View {
-        let address = port == 0 ? "动态分配" : "127.0.0.1:\(port.formatted(.number.grouping(.never)))"
-        return HStack(spacing: 8) {
+    private func proxyEndpoint(_ scheme: String, port: Int, liveAddresses: [Substring]) -> some View {
+        let prefix = "\(scheme.lowercased())://"
+        let liveAddress = liveAddresses.first(where: { $0.hasPrefix(prefix) })
+            .map { String($0.dropFirst(prefix.count)) }
+        let configuredAddress = switch port {
+        case 0: "动态分配"
+        case 1...65535 where connectionState == .running: "无可用地址"
+        case 1...65535: "127.0.0.1:\(port.formatted(.number.grouping(.never)))"
+        default: "端口无效"
+        }
+        return GridRow(alignment: .firstTextBaseline) {
             Text(scheme)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text(address)
-                .font(port == 0 ? .callout : .system(.callout, design: .monospaced))
-                .textSelection(.enabled)
+            Group {
+                if let liveAddress {
+                    Text(liveAddress).textSelection(.enabled)
+                } else {
+                    Text(configuredAddress).foregroundStyle(.secondary)
+                }
+            }
+            .font(.system(.callout, design: .monospaced))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(scheme)
-        .accessibilityValue(address)
     }
 
     private var proxyMenu: some View {
@@ -637,22 +735,37 @@ private struct ConnectionLogView: View {
     let lines: [String]
     let directory: URL
     let onClear: () -> Void
+    let height: CGFloat
+    @Binding var isExpanded: Bool
 
     @State private var wraps = true
 
     var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            logContent.padding(.top, 8)
+        } label: {
+            Text("连接日志")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var logContent: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                Text("连接日志")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
+                Toggle("自动换行", isOn: $wraps).toggleStyle(.checkbox)
+                Spacer(minLength: 0)
                 Button("复制") { copyToClipboard(lines.joined(separator: "\n")) }
                     .disabled(lines.isEmpty)
                     .accessibilityLabel("复制日志")
                 Button("清空", action: onClear)
                     .disabled(lines.isEmpty)
                     .accessibilityLabel("清空显示的日志")
+                Button {
+                    NSWorkspace.shared.open(directory)
+                } label: {
+                    Label("日志文件夹", systemImage: "folder")
+                }
             }
             ScrollViewReader { reader in
                 ScrollView(wraps ? .vertical : [.vertical, .horizontal]) {
@@ -673,29 +786,19 @@ private struct ConnectionLogView: View {
                     }
                 }
                 .padding(12)
-                .frame(maxWidth: .infinity, minHeight: 82, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(height: height)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
                 .onAppear {
-                    if let index = lines.indices.last { reader.scrollTo(index, anchor: .bottom) }
+                    // 折叠内容重新进入布局后，再定位已有日志的最后一行。
+                    if let index = lines.indices.last {
+                        DispatchQueue.main.async { reader.scrollTo(index, anchor: .bottom) }
+                    }
                 }
                 .onChange(of: lines) { updated in
                     if let index = updated.indices.last { reader.scrollTo(index, anchor: .bottom) }
                 }
                 .accessibilityLabel("当前配置的连接日志")
-            }
-            HStack {
-                Toggle("自动换行", isOn: $wraps).toggleStyle(.checkbox)
-                Spacer()
-                Button {
-                    NSWorkspace.shared.open(directory)
-                } label: {
-                    Label("日志文件夹", systemImage: "folder")
-                }
             }
         }
         .controlSize(.small)

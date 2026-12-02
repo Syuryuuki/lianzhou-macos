@@ -78,7 +78,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             button.toolTip = label
             button.setAccessibilityLabel(label)
         }
-        statusEntry.title = presentation.title
+        let profileName = app.profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 活动会话期间不能切换配置，此时所选配置就是正在使用的配置。
+        statusEntry.title = app.session.isActive && !profileName.isEmpty
+            ? "\(presentation.title)：\(profileName)"
+            : presentation.title
         switch app.session.state {
         case .running:
             connectionEntry.title = "断开连接"

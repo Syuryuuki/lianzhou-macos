@@ -2,6 +2,32 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 编辑配置、导入旧配置和应用偏好共用的标题区。
+/// 只统一标题字号、左右边距和说明文字位置，不承载表单内容。
+@MainActor
+struct SettingsSheetHeader: View {
+    let title: String
+    var subtitle: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+    }
+}
+
 @MainActor
 struct ConnectionEditorView: View {
     private enum Tab: String, CaseIterable, Identifiable {
@@ -20,12 +46,7 @@ struct ConnectionEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(app.profileID == nil && !app.usesLegacyOverride ? "新建配置" : "编辑配置")
-                .font(.title2.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+            SettingsSheetHeader(title: editorTitle)
             Picker("设置分类", selection: $tab) {
                 ForEach(Tab.allCases) { item in
                     Text(item.rawValue).tag(item)
@@ -64,7 +85,7 @@ struct ConnectionEditorView: View {
                 Text("EasyConnect").tag(VPNProtocol.easyConnect)
                 Text("aTrust").tag(VPNProtocol.aTrust)
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             TextField("服务器", text: $app.profile.server, prompt: Text("例如 vpn.example.edu.cn"))
                 .focused($serverFocused)
             TextField("服务器端口", value: $app.profile.serverPort, format: .number.grouping(.never))
@@ -79,7 +100,7 @@ struct ConnectionEditorView: View {
     }
 
     private var authenticationSection: some View {
-        Section("登录") {
+        Section {
             if app.profile.vpnProtocol == .easyConnect {
                 Picker("登录方式", selection: $app.profile.easyConnectAuth) {
                     Text("账号密码").tag(EasyConnectAuth.password)
@@ -90,7 +111,10 @@ struct ConnectionEditorView: View {
             }
             credentials
             Toggle("在钥匙串中记住登录信息和敏感选项", isOn: $app.rememberCredentials)
-                .help("关闭此选项时，密码、自定义登录地址等敏感值只在本次运行中保留。")
+        } header: {
+            Text("登录")
+        } footer: {
+            footnote("勾选后，保存配置时会将密码、自定义登录地址等敏感信息存入系统钥匙串。关闭时，这些值仅在本次运行中保留。")
         }
     }
 
@@ -118,7 +142,6 @@ struct ConnectionEditorView: View {
         if app.profile.usesSSO {
             TextField("登录地址（可选）", text: $app.profile.ssoLoginURL,
                       prompt: Text("留空时由核心提供 HTTPS 登录页"))
-                .help("勾选在钥匙串中记住登录信息后，才保存自定义登录地址。")
         }
     }
 
@@ -154,8 +177,9 @@ struct ConnectionEditorView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("仅本次使用", action: onClose)
+            Button("关闭", action: onClose)
                 .keyboardShortcut(.cancelAction)
+                .help("返回主窗口，暂时保留未保存的改动")
             Button("保存配置") {
                 if app.saveProfile() { onClose() }
             }
@@ -167,7 +191,18 @@ struct ConnectionEditorView: View {
         .padding(.vertical, 12)
     }
 
+    private var editorTitle: String {
+        app.profileID == nil && !app.usesLegacyOverride ? "新建配置" : "编辑配置"
+    }
+
     private var trimmedName: String { app.profileName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func footnote(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 
     private func chooseCertificate() {
         let panel = NSOpenPanel()
