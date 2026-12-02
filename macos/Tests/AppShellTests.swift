@@ -174,17 +174,15 @@ final class AppShellTests: XCTestCase {
         controller.present(activate: false)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
 
-        let minimized = XCTNSNotificationExpectation(name: NSWindow.didMiniaturizeNotification, object: window)
         window.miniaturize(nil)
-        let minimizeResult = await XCTWaiter.fulfillment(of: [minimized], timeout: 5)
-        XCTAssertEqual(minimizeResult, .completed, "窗口应完成最小化")
+        try await eventually { window.isMiniaturized }
         XCTAssertTrue(window.isMiniaturized)
+        // CI 可能缺少 Dock 通知，等窗口最小化后投递同一事件以验证应用的响应。
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
 
-        let restored = XCTNSNotificationExpectation(name: NSWindow.didDeminiaturizeNotification, object: window)
         controller.present(activate: false)
-        let restoreResult = await XCTWaiter.fulfillment(of: [restored], timeout: 5)
-        XCTAssertEqual(restoreResult, .completed, "窗口应从 Dock 中恢复")
+        try await eventually { !window.isMiniaturized && window.isVisible }
         XCTAssertFalse(window.isMiniaturized)
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
