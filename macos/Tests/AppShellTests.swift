@@ -92,6 +92,65 @@ final class AppShellTests: XCTestCase {
     }
 
     @MainActor
+    func testStatusMenuSwitchesProfilesInPlaceWithoutRebuildingSubmenu() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try FakeCore(#"""
+        printf 'VPN client started\n'
+        IFS= read -r line
+        exit 1
+        """#)
+        defer { core.remove() }
+        let session = ConnectionSession(coreURL: core.url)
+        defer { session.disconnect() }
+        let app = AppState(directory: directory, session: session)
+        var windowOpenCount = 0
+        let controller = StatusItemController(app: app) { windowOpenCount += 1 }
+        let menu = controller.menu
+        func visibleItems() -> [NSMenuItem] { menu.items.filter { !$0.isHidden && !$0.isSeparatorItem } }
+
+        controller.menuNeedsUpdate(menu)
+        let empty = visibleItems()
+        XCTAssertEqual(empty.map(\.title), ["未连接 · 未选择配置", "连接", "显示主界面", "退出连舟"])
+        XCTAssertFalse(empty[1].isEnabled)
+        menu.performActionForItem(at: menu.index(of: empty[2]))
+        XCTAssertEqual(windowOpenCount, 1)
+
+        app.profile = fixtureProfile()
+        app.profile.vpnProtocol = .aTrust
+        app.profile.authType = "cas"
+        XCTAssertTrue(app.saveProfile(name: "工作 VPN"))
+        controller.menuNeedsUpdate(menu)
+        XCTAssertFalse(visibleItems().contains { $0.title == "切换配置" })
+        XCTAssertTrue(app.saveProfile(name: "备用 VPN", copy: AppState.Draft(profile: app.profile, rememberCredentials: false)))
+        controller.menuNeedsUpdate(menu)
+        let header = try XCTUnwrap(visibleItems().first?.view)
+        let submenu = try XCTUnwrap(visibleItems().first { $0.title == "切换配置" }?.submenu)
+        let rows = try submenu.items.map { try XCTUnwrap($0.view as? StatusProfileMenuRow) }
+        XCTAssertEqual(submenu.items.map(\.title), ["工作 VPN", "备用 VPN"])
+        XCTAssertEqual(rows.map(\.isCurrent), [false, true])
+        for index in [0, 1, 0, 1, 0, 0] {
+            XCTAssertTrue(rows[index].accessibilityPerformPress())
+            XCTAssertTrue(visibleItems().first?.view === header)
+            XCTAssertTrue(submenu.items[index].view === rows[index])
+            XCTAssertEqual(header.accessibilityLabel(), "未连接 · \(submenu.items[index].title)")
+            XCTAssertEqual(rows.map(\.isCurrent), [index == 0, index == 1])
+            XCTAssertEqual(app.selectedConnectionState, .disconnected)
+        }
+
+        app.connect()
+        controller.menuNeedsUpdate(menu)
+        XCTAssertEqual(visibleItems()[1].title, "取消连接")
+        try await eventually { app.selectedConnectionState == .running }
+        controller.menuNeedsUpdate(menu)
+        XCTAssertEqual(visibleItems().map(\.title), ["已连接 · 工作 VPN", "断开连接", "显示主界面", "退出连舟"])
+        app.disconnect()
+        try await eventually { !session.isActive }
+        controller.menuNeedsUpdate(menu)
+        XCTAssertTrue(visibleItems().contains { $0.title == "切换配置" })
+    }
+
+    @MainActor
     func testMinimizingMainWindowKeepsDockIconUntilClose() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
