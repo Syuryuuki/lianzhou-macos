@@ -20,10 +20,6 @@ struct MainView: View {
         }
     }
 
-    private enum DetailSection: Hashable {
-        case logs
-    }
-
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var app: AppState
     @ObservedObject private var session: ConnectionSession
@@ -55,6 +51,8 @@ struct MainView: View {
             }
             .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
         }
+        // 代理待恢复时，主窗口需要容纳恢复提示、连接错误和日志工具栏。
+        .frame(minWidth: 730, minHeight: proxy.status == .recoveryNeeded ? 575 : 500)
         .background(colorScheme == .light
                     ? Color(red: 246.0 / 255, green: 247.0 / 255, blue: 249.0 / 255)
                     : Color(nsColor: .windowBackgroundColor))
@@ -242,49 +240,27 @@ struct MainView: View {
     }
 
     private var profileDetail: some View {
-        ScrollViewReader { reader in
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 16) {
-                    detailHeader
-                    connectionOverview {
-                        if showsLogs {
-                            reader.scrollTo(DetailSection.logs, anchor: .top)
-                        } else {
-                            showsLogs = true
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                detailHeader
+                connectionOverview { showsLogs = true }
+                connectionOptions
+                if !server.isEmpty || proxy.status != .inactive {
+                    proxySummary
                 }
-                .padding([.horizontal, .top], 24)
-
-                GeometryReader { geometry in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            connectionOptions
-                            if !server.isEmpty || proxy.status != .inactive {
-                                proxySummary
-                            }
-                            Divider()
-                            ConnectionLogView(
-                                lines: app.selectedLogs,
-                                directory: app.logDirectory,
-                                onClear: app.clearSelectedLogs,
-                                height: max(144, geometry.size.height - 64),
-                                isExpanded: $showsLogs
-                            )
-                            .id(DetailSection.logs)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding([.horizontal, .bottom], 24)
-                    }
-                    .onChange(of: showsLogs) { expanded in
-                        if expanded {
-                            DispatchQueue.main.async { reader.scrollTo(DetailSection.logs, anchor: .top) }
-                        }
-                    }
-                }
+                Divider()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+
+            ConnectionLogView(
+                lines: app.selectedLogs,
+                directory: app.logDirectory,
+                onClear: app.clearSelectedLogs,
+                isExpanded: $showsLogs
+            )
         }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var detailHeader: some View {
@@ -735,18 +711,30 @@ private struct ConnectionLogView: View {
     let lines: [String]
     let directory: URL
     let onClear: () -> Void
-    let height: CGFloat
     @Binding var isExpanded: Bool
 
     @State private var wraps = true
 
     var body: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
-            logContent.padding(.top, 8)
-        } label: {
-            Text("连接日志")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("连接日志")
+                        .font(.headline)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("连接日志")
+            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+            .accessibilityAddTraits(.isHeader)
+
+            if isExpanded { logContent }
         }
     }
 
@@ -786,8 +774,7 @@ private struct ConnectionLogView: View {
                     }
                 }
                 .padding(12)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .frame(height: height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .onAppear {
                     // 折叠内容重新进入布局后，再定位已有日志的最后一行。

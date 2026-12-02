@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import EZ4Connect
 
@@ -88,6 +89,24 @@ final class AppShellTests: XCTestCase {
         controller.handleClick(try click(at: otherStart + 0.01, type: .rightMouseUp), openMenu: openMenu)
         XCTAssertEqual(menuOpenCount, 1)
         XCTAssertEqual(windowOpenCount, 1)
+    }
+
+    @MainActor
+    func testMainWindowReservesExtraHeightForProxyRecovery() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let proposal = CGSize(width: 730, height: 0)
+        let normal = MainWindowController(app: AppState(directory: directory))
+        let normalHost = try XCTUnwrap(normal.window?.contentViewController as? NSHostingController<MainView>)
+        XCTAssertEqual(normalHost.sizeThatFits(in: proposal).height, 500)
+
+        let journal = ProxyJournalStore(directory: directory.appendingPathComponent("SystemProxy"))
+        try journal.save(ProxyJournal(schemaVersion: ProxyJournal.currentSchemaVersion,
+                                      installID: journal.installID, leaseID: UUID().uuidString,
+                                      phase: .prepared, records: []))
+        let recovery = MainWindowController(app: AppState(directory: directory))
+        let recoveryHost = try XCTUnwrap(recovery.window?.contentViewController as? NSHostingController<MainView>)
+        XCTAssertEqual(recoveryHost.sizeThatFits(in: proposal).height, 575)
     }
 
     @MainActor
