@@ -162,7 +162,7 @@ final class AppShellTests: XCTestCase {
     }
 
     @MainActor
-    func testMinimizingMainWindowKeepsDockIconUntilClose() throws {
+    func testMinimizingMainWindowKeepsDockIconUntilClose() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let originalPolicy = NSApp.activationPolicy()
@@ -174,11 +174,17 @@ final class AppShellTests: XCTestCase {
         controller.present(activate: false)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
 
-        window.performMiniaturize(nil)
+        let minimized = XCTNSNotificationExpectation(name: NSWindow.didMiniaturizeNotification, object: window)
+        window.miniaturize(nil)
+        let minimizeResult = await XCTWaiter.fulfillment(of: [minimized], timeout: 5)
+        XCTAssertEqual(minimizeResult, .completed, "窗口应完成最小化")
         XCTAssertTrue(window.isMiniaturized)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
 
+        let restored = XCTNSNotificationExpectation(name: NSWindow.didDeminiaturizeNotification, object: window)
         controller.present(activate: false)
+        let restoreResult = await XCTWaiter.fulfillment(of: [restored], timeout: 5)
+        XCTAssertEqual(restoreResult, .completed, "窗口应从 Dock 中恢复")
         XCTAssertFalse(window.isMiniaturized)
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
