@@ -29,8 +29,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }
 
-    func windowDidMiniaturize(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }
-
     func windowDidDeminiaturize(_ notification: Notification) { NSApp.setActivationPolicy(.regular) }
 
     func present(activate: Bool = true) {

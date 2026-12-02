@@ -92,6 +92,33 @@ final class AppShellTests: XCTestCase {
     }
 
     @MainActor
+    func testMinimizingMainWindowKeepsDockIconUntilClose() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let originalPolicy = NSApp.activationPolicy()
+        defer { NSApp.setActivationPolicy(originalPolicy) }
+        let controller = MainWindowController(app: AppState(directory: directory))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.orderOut(nil) }
+
+        controller.present(activate: false)
+        XCTAssertEqual(NSApp.activationPolicy(), .regular)
+
+        window.performMiniaturize(nil)
+        XCTAssertTrue(window.isMiniaturized)
+        XCTAssertEqual(NSApp.activationPolicy(), .regular)
+
+        controller.present(activate: false)
+        XCTAssertFalse(window.isMiniaturized)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(NSApp.activationPolicy(), .regular)
+
+        window.performClose(nil)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(NSApp.activationPolicy(), .accessory)
+    }
+
+    @MainActor
     func testMainWindowReservesExtraHeightForProxyRecovery() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
