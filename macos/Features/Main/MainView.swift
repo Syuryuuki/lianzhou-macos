@@ -480,16 +480,22 @@ struct MainView: View {
     }
 
     private func statusBadge(_ symbolName: String) -> some View {
-        Image(systemName: symbolName)
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: 16, height: 16)
-            .background(status.tone.color, in: Circle())
-            .overlay {
-                Circle().strokeBorder(statusBackground, lineWidth: 1.5)
+        Group {
+            if status.showsConnectingIndicator {
+                ConnectingStatusRing()
+            } else {
+                Image(systemName: symbolName)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
             }
-            .offset(x: 2, y: 2)
-            .accessibilityHidden(true)
+        }
+        .frame(width: 16, height: 16)
+        .background(status.tone.color, in: Circle())
+        .overlay {
+            Circle().strokeBorder(statusBackground, lineWidth: 1.5)
+        }
+        .offset(x: 2, y: 2)
+        .accessibilityHidden(true)
     }
 
     private var statusDetail: String? {
@@ -703,6 +709,26 @@ struct MainView: View {
                          primaryButton: .default(Text(title), action: action), secondaryButton: .cancel(Text("取消")))
         }
         return Alert(title: Text(notice.title), message: Text(notice.message), dismissButton: .default(Text("好")))
+    }
+}
+
+private struct ConnectingStatusRing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let diameter: CGFloat = 9
+        let lineWidth: CGFloat = 1.25
+        let center = CGPoint(x: diameter / 2, y: diameter / 2)
+        Circle()
+            .strokeBorder(.white.opacity(ConnectingIndicator.trackOpacity), lineWidth: lineWidth)
+            .overlay {
+                TimelineView(.animation(minimumInterval: ConnectingIndicator.frameInterval, paused: reduceMotion)) { _ in
+                    let frame = reduceMotion ? 0 : ConnectingIndicator.frame()
+                    let arc = ConnectingIndicator.arc(center: center, radius: (diameter - lineWidth) / 2, frame: frame)
+                    Path(arc).stroke(.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                }
+            }
+            .frame(width: diameter, height: diameter)
     }
 }
 

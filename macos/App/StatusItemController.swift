@@ -12,6 +12,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let profileMenu = NSMenu()
     private let showWindowHandler: () -> Void
     private var lastLeftClick: TimeInterval?
+    private var connectingTimer: Timer?
 
     init(app: AppState, showWindow: @escaping () -> Void) {
         self.app = app
@@ -40,7 +41,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             button.action = #selector(statusButtonPressed(_:))
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
         refresh()
+    }
+
+    @objc nonisolated private func accessibilityDisplayOptionsChanged(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.refresh() }
     }
 
     @objc private func statusButtonPressed(_ button: NSStatusBarButton) {
@@ -79,9 +88,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let profileName = app.hasEmptyDraft ? "未选择配置" : (name.isEmpty ? "未命名配置" : name)
         let statusLabel = "\(presentation.title) · \(profileName)"
 
+        refreshStatusImage(for: state, presentation: presentation)
         if let button = statusItem.button {
             let label = "\(AppState.displayName) · \(statusLabel)"
-            button.image = Self.statusImage(for: state, presentation: presentation)
             button.toolTip = label
             button.setAccessibilityLabel(label)
         }
@@ -173,6 +182,77 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
         #endif
     }
+
+    private func refreshStatusImage(for state: ConnectionState, presentation: ConnectionStatusPresentation) {
+        let button = statusItem.button
+        let frames = presentation.showsConnectingIndicator ? Self.connectingFrames : nil
+        let animate = button != nil && frames != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        button?.image = frames?[animate ? ConnectingIndicator.frame() : 0]
+            ?? Self.statusImage(for: state, presentation: presentation)
+
+        if animate {
+            startConnectingAnimation()
+        } else {
+            connectingTimer?.invalidate()
+            connectingTimer = nil
+        }
+    }
+
+    private func startConnectingAnimation() {
+        guard connectingTimer == nil else { return }
+        let timer = Timer(timeInterval: ConnectingIndicator.frameInterval, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated { self.advanceConnectingAnimation() }
+        }
+        connectingTimer = timer
+        // 原生菜单追踪期间仍更新图标，避免打开右键菜单时转动卡住。
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    private func advanceConnectingAnimation() {
+        guard app.selectedConnectionState == .starting,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let button = statusItem.button else {
+            refresh()
+            return
+        }
+        button.image = Self.connectingFrames?[ConnectingIndicator.frame()]
+    }
+
+    private static let connectingFrames: [NSImage]? = {
+        guard let boat = NSImage(named: "MenuBarIcon.pdf") else { return nil }
+        // 保留 20 × 18 点画布，在圆弧和帆边之间留出间距。
+        let diameter: CGFloat = 6
+        let lineWidth: CGFloat = 1.1
+        let radius = (diameter - lineWidth) / 2
+        let center = CGPoint(x: boat.size.width - diameter / 2, y: diameter / 2)
+        let track = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        let label = ConnectionStatusPresentation(state: .starting).title
+        return (0..<ConnectingIndicator.frameCount).map { frame in
+            let arc = ConnectingIndicator.arc(center: center, radius: radius, frame: frame)
+            let image = NSImage(size: boat.size, flipped: true) { bounds in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                boat.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                context.saveGState()
+                context.setLineWidth(lineWidth)
+                context.setLineCap(.round)
+                context.setStrokeColor(red: 0, green: 0, blue: 0, alpha: CGFloat(ConnectingIndicator.trackOpacity))
+                context.strokeEllipse(in: track)
+                context.setStrokeColor(NSColor.black.cgColor)
+                context.addPath(arc)
+                context.strokePath()
+                context.restoreGState()
+                return true
+            }
+            image.isTemplate = true
+            image.accessibilityDescription = label
+            return image
+        }
+    }()
 
     /// 优先使用连舟状态图标（模板图，由菜单栏自动着色）；资源缺失时退回原有 SF Symbol。
     private static func statusImage(for state: ConnectionState, presentation: ConnectionStatusPresentation) -> NSImage? {

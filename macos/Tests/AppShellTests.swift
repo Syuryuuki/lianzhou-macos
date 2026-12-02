@@ -30,8 +30,19 @@ final class AppShellTests: XCTestCase {
             XCTAssertEqual(presentation.title, title)
             XCTAssertEqual(presentation.tone, tone)
             XCTAssertEqual(presentation.badgeSymbolName, badge)
+            XCTAssertEqual(presentation.showsConnectingIndicator, state == .starting)
             XCTAssertFalse(presentation.symbolName.isEmpty)
         }
+    }
+
+    func testConnectingIndicatorRepeatsAfterOnePointTwoSeconds() {
+        let halfFrame = ConnectingIndicator.frameInterval / 2
+        XCTAssertEqual(ConnectingIndicator.frame(at: 0), 0)
+        XCTAssertEqual(ConnectingIndicator.frame(at: 0.3 + halfFrame), 9)
+        XCTAssertEqual(ConnectingIndicator.frame(at: 0.6 + halfFrame), 18)
+        XCTAssertEqual(ConnectingIndicator.frame(at: 1.2 - halfFrame), 35)
+        XCTAssertEqual(ConnectingIndicator.frame(at: 1.2), 0)
+        XCTAssertEqual(ConnectingIndicator.frame(at: 1.5 + halfFrame), 9)
     }
 
     @MainActor
