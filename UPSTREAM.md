@@ -16,6 +16,10 @@ zju-connect 由 Mythologyli 等上游贡献者维护，采用 GNU AGPL v3。两�
 
 连舟通过 Swift Package Manager 集成 Sparkle 2.10.1。App 的 `Contents/Resources/Sparkle-LICENSE.txt` 收录 Sparkle 及其内嵌组件的许可与版权声明。[Sparkle 源码](https://github.com/sparkle-project/Sparkle/tree/2.10.1) · [许可证全文](macos/Licenses/Sparkle-LICENSE.txt)
 
+## 图形资源
+
+GitHub 标志取自 GitHub 官方 Octicons 标签 `v19.19.0` 的 `mark-github-16.svg`，采用 MIT 许可，版权归 GitHub Inc.；App 的 `Contents/Resources/Octicons-LICENSE.txt` 收录许可证全文。[固定来源](https://github.com/primer/octicons/blob/v19.19.0/icons/mark-github-16.svg) · [许可证全文](macos/Licenses/Octicons-LICENSE.txt)
+
 ## 获取与安装包对应的源码
 
 1. 打开下载 DMG 的同一 GitHub 发行页，下载 `Source code (zip)` 或 `Source code (tar.gz)`。归档对应发行标签，包含 `macos/README.md` 的构建步骤与 `macos/Scripts/` 中的制包脚本。[连舟发行页](https://github.com/Syuryuuki/lianzhou-macos/releases)

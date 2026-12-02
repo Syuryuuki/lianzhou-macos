@@ -61,6 +61,8 @@
 		C1000000000000000000003A /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = E10000000000000000000001 /* Sparkle */; };
 		C1000000000000000000003B /* Sparkle-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003B /* Sparkle-LICENSE.txt */; };
 		C1000000000000000000003C /* AppIconView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003C /* AppIconView.swift */; };
+		C1000000000000000000003D /* GitHubMark.png in Resources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003D /* GitHubMark.png */; };
+		C1000000000000000000003E /* Octicons-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003E /* Octicons-LICENSE.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -131,6 +133,8 @@
 		B10000000000000000000039 /* AppUpdateInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateInstaller.swift; sourceTree = "<group>"; };
 		B1000000000000000000003C /* AppIconView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconView.swift; sourceTree = "<group>"; };
 		B1000000000000000000003B /* Sparkle-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Licenses/Sparkle-LICENSE.txt"; sourceTree = "<group>"; };
+		B1000000000000000000003D /* GitHubMark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = GitHubMark.png; sourceTree = "<group>"; };
+		B1000000000000000000003E /* Octicons-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Licenses/Octicons-LICENSE.txt"; sourceTree = "<group>"; };
 		A10000000000000000000012 /* EZ4Connect.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EZ4Connect.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000013 /* EZ4ConnectTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EZ4ConnectTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -169,6 +173,7 @@
 				B10000000000000000000031 /* UPSTREAM.md */,
 				B10000000000000000000032 /* zju-connect-AGPL-3.0.txt */,
 				B1000000000000000000003B /* Sparkle-LICENSE.txt */,
+				B1000000000000000000003E /* Octicons-LICENSE.txt */,
 				B10000000000000000000033 /* CoreBinary.lock.json */,
 				A10000000000000000000003 /* Products */,
 			);
@@ -299,6 +304,7 @@
 			isa = PBXGroup;
 			children = (
 				B10000000000000000000034 /* AppIcon.icns */,
+				B1000000000000000000003D /* GitHubMark.png */,
 				B10000000000000000000035 /* MenuBarIcon.pdf */,
 				B10000000000000000000036 /* MenuBarIconConnected.pdf */,
 				B10000000000000000000037 /* MenuBarIconConnecting.pdf */,
@@ -398,8 +404,10 @@
 				C10000000000000000000031 /* UPSTREAM.md in Resources */,
 				C10000000000000000000032 /* zju-connect-AGPL-3.0.txt in Resources */,
 				C1000000000000000000003B /* Sparkle-LICENSE.txt in Resources */,
+				C1000000000000000000003E /* Octicons-LICENSE.txt in Resources */,
 				C10000000000000000000033 /* CoreBinary.lock.json in Resources */,
 				C10000000000000000000034 /* AppIcon.icns in Resources */,
+				C1000000000000000000003D /* GitHubMark.png in Resources */,
 				C10000000000000000000035 /* MenuBarIcon.pdf in Resources */,
 				C10000000000000000000036 /* MenuBarIconConnected.pdf in Resources */,
 				C10000000000000000000037 /* MenuBarIconConnecting.pdf in Resources */,
