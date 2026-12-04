@@ -1,5 +1,17 @@
 import SwiftUI
 
+/// 主窗口的小型导航入口：外部只请求“打开版本与更新”，由 MainView 合并进唯一的弹层状态，
+/// 避免额外通知带来的竞态。
+@MainActor
+final class MainViewNavigation: ObservableObject {
+    /// 初始为空：普通打开主窗口不会弹出任何偏好；只有菜单请求才会生成标识。
+    @Published private(set) var updatePreferencesRequest: UUID?
+
+    func showUpdatePreferences() {
+        updatePreferencesRequest = UUID()
+    }
+}
+
 @MainActor
 struct MainView: View {
     private enum Selection: Hashable {
@@ -25,14 +37,18 @@ struct MainView: View {
     @ObservedObject private var session: ConnectionSession
     @ObservedObject private var store: ProfileStore
     @ObservedObject private var proxy: SystemProxyController
+    @ObservedObject private var navigation: MainViewNavigation
 
     @State private var panel: Panel?
+    @State private var handledNavigationRequest: UUID?
+    @State private var updatePreferencesRequest: UUID?
     @State private var copyDraft: AppState.Draft?
     @State private var newProfileName = ""
     @State private var showsLogs = false
 
-    init(app: AppState) {
+    init(app: AppState, navigation: MainViewNavigation) {
         self.app = app
+        self.navigation = navigation
         session = app.session
         store = app.store
         proxy = app.proxy
@@ -61,6 +77,12 @@ struct MainView: View {
                 .alert(item: $app.notice, content: alert)
         }
         .alert(item: mainNotice, content: alert)
+        .onChange(of: navigation.updatePreferencesRequest) { request in
+            if let request { openRequestedPreferences(request) }
+        }
+        .onAppear {
+            if let request = navigation.updatePreferencesRequest { openRequestedPreferences(request) }
+        }
         .onChange(of: session.prompt?.id) { id in
             if id != nil { closePanel() }
         }
@@ -652,7 +674,9 @@ struct MainView: View {
         case .editor:
             ConnectionEditorView(app: app, onClose: closePanel)
         case .preferences:
-            AppPreferencesView(app: app, store: store, loginItem: app.loginItem, onClose: closePanel)
+            AppPreferencesView(app: app, store: store, loginItem: app.loginItem,
+                               showsUpdatesFirst: updatePreferencesRequest != nil, onClose: closePanel)
+                .id(updatePreferencesRequest)
         case .importLegacy:
             LegacyImportSheet(store: store, onImported: app.didImportProfiles, onClose: closePanel)
         case .saveAs:
@@ -666,7 +690,18 @@ struct MainView: View {
 
     private func closePanel() {
         panel = nil
+        updatePreferencesRequest = nil
         copyDraft = nil
+    }
+
+    /// 认证、代理恢复和其他弹层优先；普通偏好已打开时也可切到更新区。
+    private func openRequestedPreferences(_ request: UUID) {
+        guard handledNavigationRequest != request else { return }
+        handledNavigationRequest = request
+        guard session.prompt == nil, proxy.status != .recoveryNeeded, app.notice == nil,
+              panel == nil || panel == .preferences else { return }
+        updatePreferencesRequest = request
+        panel = .preferences
     }
 
     private var saveAsSheet: some View {

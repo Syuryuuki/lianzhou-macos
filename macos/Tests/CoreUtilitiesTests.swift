@@ -597,8 +597,8 @@ final class UpdateCheckerTests: XCTestCase {
         let errors: [(Int, [String: String], UpdateChecker.ApplicationUpdate)] = [
             (401, [:], .accessDenied),
             (404, [:], .accessDenied),
-            (403, ["X-RateLimit-Remaining": "0"], .rateLimited),
-            (429, [:], .rateLimited),
+            (403, ["X-RateLimit-Remaining": "0"], .rateLimited(retryAfter: nil)),
+            (429, [:], .rateLimited(retryAfter: nil)),
             (500, [:], .unavailable),
             (200, [:], .unavailable)
         ]
@@ -612,6 +612,13 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(offline, .unavailable)
         let invalid = await checker.check(installedAppVersion: "$(LIANZHOU_RELEASE_VERSION)")
         XCTAssertEqual(invalid, .invalidInstalledVersion)
+    }
+
+    func testRateLimitReadsHTTPDateRetryAfter() async {
+        defer { StubURLProtocol.handler = nil }
+        StubURLProtocol.handler = { _ in (429, Data(), ["Retry-After": "Fri, 01 Jan 2100 00:00:00 GMT"]) }
+        let result = await makeChecker(architecture: .arm64).check(installedAppVersion: "0.2.5")
+        XCTAssertEqual(result, .rateLimited(retryAfter: Date(timeIntervalSince1970: 4_102_444_800)))
     }
 
     func testAvailableUpdateCarriesUploadedAppcastOfSelectedRelease() async throws {
@@ -803,61 +810,189 @@ final class UpdateCheckerTests: XCTestCase {
                        "默认更新架构必须跟随编译切片")
     }
 
-    /// 手动检查只发布结果；新检查开始即清掉旧结果；只有自动检查发现新版本才弹提示。
     @MainActor
-    func testAppStatePublishesUpdateResultAndOnlyAutomaticChecksNotify() async throws {
+    func testAutomaticCheckWaitsThenFindsVersionWithoutDisturbingWindowOrNotice() async throws {
         defer { StubURLProtocol.handler = nil }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let app = AppState(directory: root, updateChecker: makeChecker(architecture: .current))
-        let installed = app.appVersion
-        XCTAssertFalse(installed.isEmpty, "测试宿主应带可识别的应用版本")
-
+        let defaultsName = "UpdateCheckerTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer {
+            defaults.removePersistentDomain(forName: defaultsName)
+            try? FileManager.default.removeItem(at: root)
+        }
+        var now = Date()
         let architecture = UpdateChecker.Architecture.current
-        let upToDateResponse = try JSONSerialization.data(withJSONObject: [
-            release("v\(installed)", architectures: [architecture])
-        ])
-        let newer = nextVersion(after: installed)
+        let checker = makeChecker(architecture: architecture)
+        let app = AppState(directory: root, updateChecker: checker, updateDefaults: defaults, updateNow: { now })
+        app.start(arguments: [])
+        app.setAutomaticUpdateChecksEnabled(true)
+        let newer = nextVersion(after: app.appVersion)
         let availableResponse = try JSONSerialization.data(withJSONObject: [
             release("v\(newer)", architectures: [architecture])
         ])
-        let expectedURL = try XCTUnwrap(URL(string:
-            "https://github.com/\(UpdateChecker.applicationRepository)/releases/download/"
-                + "v\(newer)/\(UpdateChecker.dmgName(version: newer, architecture: architecture))"))
-        let expected = UpdateChecker.AvailableUpdate(
-            version: newer, downloadURL: expectedURL, architecture: architecture
-        )
+        let request = expectation(description: "到期只发送一个 GitHub 请求")
+        request.assertForOverFulfill = true
+        StubURLProtocol.handler = { _ in
+            request.fulfill()
+            return (200, availableResponse, [:])
+        }
+        var showedWindow = false
+        app.showWindow = { showedWindow = true }
+        app.notice = .init(title: "代理待恢复", message: "保留原提示")
 
-        // 自动检查已是最新版本：发布 .upToDate，不弹提示。
-        StubURLProtocol.handler = { _ in (200, upToDateResponse, [:]) }
-        app.checkUpdates(manually: false)
+        now.addTimeInterval(29)
+        app.checkForAutomaticUpdateIfDue()
+        XCTAssertFalse(app.isCheckingUpdates)
+        now.addTimeInterval(1)
+        app.checkForAutomaticUpdateIfDue()
+        XCTAssertTrue(app.isCheckingUpdates)
+        XCTAssertFalse(app.isCheckingUpdatesManually)
+        app.checkForAutomaticUpdateIfDue()
         try await eventually { !app.isCheckingUpdates }
-        XCTAssertEqual(app.updateResult, .upToDate)
-        XCTAssertNil(app.notice)
+        await fulfillment(of: [request], timeout: 1)
+        XCTAssertEqual(app.knownUpdateVersion, newer)
+        XCTAssertEqual(app.availableAppUpdate?.version, newer)
+        XCTAssertEqual(app.notice?.title, "代理待恢复")
+        XCTAssertFalse(showedWindow)
+        XCTAssertEqual(app.requestTermination { _ in XCTFail("没有活动任务时应立即退出") }, .terminateNow)
 
-        // 手动检查发现新版本：开始即清旧结果，完成后发布真实 enum，但不弹提示。
-        StubURLProtocol.handler = { _ in (200, availableResponse, [:]) }
-        app.checkUpdates()
-        XCTAssertNil(app.updateResult, "开始新检查时应立即清掉旧结果")
-        try await eventually { !app.isCheckingUpdates }
-        XCTAssertEqual(app.updateResult, .available(expected))
-        XCTAssertNil(app.notice, "手动检查不应弹提示")
+        let restarted = AppState(directory: root, updateChecker: checker, updateDefaults: defaults, updateNow: { now })
+        restarted.start(arguments: [])
+        now.addTimeInterval(30)
+        restarted.checkForAutomaticUpdateIfDue()
+        XCTAssertFalse(restarted.isCheckingUpdates)
+        XCTAssertEqual(restarted.knownUpdateVersion, newer)
+        XCTAssertNil(restarted.availableAppUpdate, "重启只缓存版本，不能直接安装")
 
-        // 检查失败：同样发布真实结果，并再次验证新检查会清掉上一次结果。
+        // 到期断网不冒出错误，也不清空重启后恢复的版本提示。
         StubURLProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
-        app.checkUpdates()
-        XCTAssertNil(app.updateResult)
-        try await eventually { !app.isCheckingUpdates }
-        XCTAssertEqual(app.updateResult, .unavailable)
-        XCTAssertNil(app.notice)
+        now.addTimeInterval(24 * 60 * 60)
+        restarted.checkForAutomaticUpdateIfDue()
+        XCTAssertTrue(restarted.isCheckingUpdates)
+        restarted.checkForAutomaticUpdateIfDue()
+        try await eventually { !restarted.isCheckingUpdates }
+        XCTAssertNil(restarted.notice)
+        XCTAssertNil(restarted.updateResult)
+        XCTAssertEqual(restarted.knownUpdateVersion, newer)
 
-        // 自动检查重新发现新版本才弹提示。
-        StubURLProtocol.handler = { _ in (200, availableResponse, [:]) }
-        app.checkUpdates(manually: false)
-        XCTAssertNil(app.updateResult)
+        // 手动检查绕过自动间隔；失败时给出结果，但保留已知新版。
+        restarted.checkUpdates()
+        try await eventually { !restarted.isCheckingUpdates }
+        XCTAssertEqual(restarted.updateResult, .unavailable)
+        XCTAssertEqual(restarted.knownUpdateVersion, newer)
+        let upToDateResponse = try JSONSerialization.data(withJSONObject: [
+            release("v\(restarted.appVersion)", architectures: [architecture])
+        ])
+        StubURLProtocol.handler = { _ in (200, upToDateResponse, [:]) }
+        restarted.checkUpdates()
+        try await eventually { !restarted.isCheckingUpdates }
+        XCTAssertEqual(restarted.updateResult, .upToDate)
+        XCTAssertNil(restarted.knownUpdateVersion)
+        restarted.setAutomaticUpdateChecksEnabled(false)
+        now.addTimeInterval(2 * 24 * 60 * 60)
+        restarted.checkForAutomaticUpdateIfDue()
+        XCTAssertFalse(restarted.isCheckingUpdates)
+    }
+
+    @MainActor
+    func testManualCheckJoinsBackgroundAndRateLimitSurvivesUntilReset() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let app = AppState(directory: root, updateChecker: makeChecker(architecture: .current), updateNow: { now })
+        app.start(arguments: [])
+        app.setAutomaticUpdateChecksEnabled(true)
+        now.addTimeInterval(30)
+        let reset = now.addingTimeInterval(120)
+        let request = expectation(description: "手动复用进行中的后台检查")
+        request.assertForOverFulfill = true
+        StubURLProtocol.handler = { _ in
+            request.fulfill()
+            return (429, Data(), ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "\(Int(reset.timeIntervalSince1970))"])
+        }
+        app.checkForAutomaticUpdateIfDue()
+        app.checkUpdates()
+        XCTAssertTrue(app.isCheckingUpdatesManually)
         try await eventually { !app.isCheckingUpdates }
-        XCTAssertEqual(app.updateResult, .available(expected))
-        XCTAssertEqual(app.notice?.title, "有新版本")
+        await fulfillment(of: [request], timeout: 1)
+        XCTAssertEqual(app.updateResult, .rateLimited(retryAfter: reset))
+
+        now.addTimeInterval(119)
+        app.checkForAutomaticUpdateIfDue()
+        app.checkUpdates()
+        XCTAssertFalse(app.isCheckingUpdates, "未过 GitHub 限流时间，不发送新请求")
+        now.addTimeInterval(1)
+        StubURLProtocol.handler = { _ in (200, Data("[]".utf8), [:]) }
+        app.checkForAutomaticUpdateIfDue()
+        XCTAssertTrue(app.isCheckingUpdates)
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .noCompatibleRelease)
+        app.setAutomaticUpdateChecksEnabled(false)
+    }
+
+    @MainActor
+    func testTurningOffAutomaticCheckCancelsPendingResultAndManualStillWorks() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var now = Date()
+        let app = AppState(directory: root, updateChecker: makeChecker(architecture: .current), updateNow: { now })
+        app.start(arguments: [])
+        app.setAutomaticUpdateChecksEnabled(true)
+        now.addTimeInterval(30)
+        StubURLProtocol.handler = { _ in (200, Data("[]".utf8), [:]) }
+        app.checkForAutomaticUpdateIfDue()
+        XCTAssertTrue(app.isCheckingUpdates)
+        app.setAutomaticUpdateChecksEnabled(false)
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertNil(app.updateResult)
+        app.checkUpdates()
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .noCompatibleRelease)
+    }
+
+    @MainActor
+    func testInvalidLegacyPreviewDoesNotScheduleAutomaticCheck() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var now = Date()
+        let app = AppState(directory: root, updateChecker: makeChecker(architecture: .current), updateNow: { now })
+        try app.store.setAutomaticUpdateChecksEnabled(true)
+        app.start(arguments: ["连舟", "--config-path", root.appendingPathComponent("missing.ini").path])
+        XCTAssertNotNil(app.notice)
+        XCTAssertTrue(app.store.automaticUpdateChecksEnabled)
+        StubURLProtocol.handler = { _ in
+            XCTFail("临时预览失败不应发起后台检查")
+            return (200, Data("[]".utf8), [:])
+        }
+        now.addTimeInterval(30)
+        app.checkForAutomaticUpdateIfDue()
+        XCTAssertFalse(app.isCheckingUpdates)
+    }
+
+    @MainActor
+    func testFailedVPNProfileLoadDoesNotStopAppLevelCheck() async throws {
+        defer { StubURLProtocol.handler = nil }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var now = Date()
+        let app = AppState(directory: root, updateChecker: makeChecker(architecture: .current), updateNow: { now })
+        try app.store.setAutomaticUpdateChecksEnabled(true)
+        let id = try app.store.save(ConnectionProfile(), name: "测试", makeActive: true)
+        let invalidData = root.appendingPathComponent("Profiles/\(id.uuidString)/client-data.json")
+        try FileManager.default.createDirectory(at: invalidData, withIntermediateDirectories: true)
+        app.start(arguments: [])
+        XCTAssertEqual(app.notice?.title, "载入连接配置失败")
+        StubURLProtocol.handler = { _ in (200, Data("[]".utf8), [:]) }
+        now.addTimeInterval(30)
+        app.checkForAutomaticUpdateIfDue()
+        XCTAssertTrue(app.isCheckingUpdates)
+        try await eventually { !app.isCheckingUpdates }
+        XCTAssertEqual(app.updateResult, .noCompatibleRelease)
+        XCTAssertEqual(app.notice?.title, "载入连接配置失败")
+        app.setAutomaticUpdateChecksEnabled(false)
     }
 
     private func nextVersion(after installed: String) -> String {

@@ -8,6 +8,7 @@ struct AppPreferencesView: View {
     @ObservedObject var store: ProfileStore
     @ObservedObject var loginItem: LoginItem
     @Environment(\.colorScheme) private var colorScheme
+    let showsUpdatesFirst: Bool
     let onClose: () -> Void
 
     var body: some View {
@@ -44,9 +45,15 @@ struct AppPreferencesView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 17) {
-            launchSettings
-            Divider()
-            versionSettings
+            if showsUpdatesFirst {
+                versionSettings
+                Divider()
+                launchSettings
+            } else {
+                launchSettings
+                Divider()
+                versionSettings
+            }
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 23)
@@ -136,7 +143,7 @@ struct AppPreferencesView: View {
 
                 Spacer(minLength: 8)
 
-                if app.isCheckingUpdates {
+                if app.isCheckingUpdatesManually {
                     ProgressView()
                         .controlSize(.small)
                         .accessibilityLabel("正在检查更新")
@@ -144,35 +151,78 @@ struct AppPreferencesView: View {
 
                 Button("检查更新") { app.checkUpdates() }
                     .buttonStyle(.bordered)
-                    .disabled(app.isCheckingUpdates || app.isQuitting)
+                    // 后台检查进行中仍可点，复用同一次检查请求。
+                    .disabled(app.isCheckingUpdatesManually || app.isQuitting)
                     .fixedSize()
             }
 
+            automaticUpdateToggle
             updateStatus
         }
+    }
+
+    private var automaticUpdateToggle: some View {
+        Toggle(isOn: Binding(
+            get: { store.automaticUpdateChecksEnabled },
+            set: { app.setAutomaticUpdateChecksEnabled($0) }
+        )) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("自动检查更新")
+                Text("运行时定期检查，不会自动下载或安装。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .disabled(app.isQuitting)
     }
 
     // MARK: - 更新结果
 
     @ViewBuilder
     private var updateStatus: some View {
-        if let update = app.updateResult {
-            switch update {
-            case .available(let release):
-                availableUpdateNotice(for: release)
-            case .upToDate:
-                upToDateNotice
-            case .noCompatibleRelease:
-                updateNote("GitHub Releases 暂无适用于这台 Mac 的安装包。")
-            case .accessDenied:
-                updateNote("暂时无法访问连舟的 GitHub 发行页。")
-            case .rateLimited:
-                updateNote("GitHub 暂时限制了请求次数，请稍后再试。")
-            case .invalidInstalledVersion:
-                updateNote("无法识别这份连舟的版本号。请从 GitHub Releases 下载试用包。")
-            case .unavailable:
-                updateNote("暂时无法从 GitHub 检查连舟更新，请稍后再试。")
+        VStack(alignment: .leading, spacing: 8) {
+            if let release = app.availableAppUpdate {
+                updateNotice(version: release.version, release: release)
+            } else if let version = cachedUpdateVersion {
+                // 只有重启缓存版本：沿用同一张卡片，不提供安装按钮，重新检查用上方按钮。
+                updateNotice(version: version, release: nil)
             }
+            if let update = app.updateResult {
+                updateResultNotice(update)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 重启后只从缓存拿到版本号时，不提供安装入口；重新检查后才按真实资产展示按钮。
+    private var cachedUpdateVersion: String? {
+        guard app.availableAppUpdate == nil, app.updateResult != .some(.upToDate) else { return nil }
+        let version = app.knownUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return version.isEmpty ? nil : version
+    }
+
+    @ViewBuilder
+    private func updateResultNotice(_ update: UpdateChecker.ApplicationUpdate) -> some View {
+        switch update {
+        case .available:
+            // 可安装候选统一由上方 availableAppUpdate 展示，避免重复。
+            EmptyView()
+        case .upToDate:
+            upToDateNotice
+        case .noCompatibleRelease:
+            updateNote("GitHub Releases 暂无适用于这台 Mac 的安装包。")
+        case .accessDenied:
+            updateNote("暂时无法访问连舟的 GitHub 发行页。")
+        case .rateLimited:
+            updateNote("GitHub 暂时限制了请求次数，请稍后再试。")
+        case .invalidInstalledVersion:
+            updateNote("无法识别这份连舟的版本号。请从 GitHub Releases 下载试用包。")
+        case .unavailable:
+            updateNote("暂时无法从 GitHub 检查连舟更新，请稍后再试。")
         }
     }
 
@@ -205,17 +255,24 @@ struct AppPreferencesView: View {
         .foregroundStyle(.secondary)
     }
 
-    private func availableUpdateNotice(for release: UpdateChecker.AvailableUpdate) -> some View {
+    private func updateNotice(version: String, release: UpdateChecker.AvailableUpdate?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(Color(nsColor: .controlAccentColor))
                     .accessibilityHidden(true)
-                Text("发现新版 \(release.version)")
+                Text("发现新版 \(version)")
                     .font(.callout.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            updateActions(for: release)
+            if let release {
+                updateActions(for: release)
+            } else {
+                Text("这是上次检查记录的版本。用上方「检查更新」重新获取下载或安装入口。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

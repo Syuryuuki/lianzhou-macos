@@ -164,7 +164,6 @@ struct ConnectionSettingsView: View {
     private var currentProfileSection: some View {
         Section {
             Toggle("启动时自动连接", isOn: $profile.connectOnLaunch)
-            Toggle("启动时检查更新", isOn: $profile.checkUpdatesOnLaunch)
             Stepper(value: $profile.reconnectDelay, in: 0...3600) {
                 Text("自动重试间隔 \(profile.reconnectDelay) 秒")
             }

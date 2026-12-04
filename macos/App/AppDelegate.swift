@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             self.instance = instance
-            app = AppState(directory: directory)
+            app = AppState(directory: directory, updateDefaults: .standard)
         } catch {
             let alert = NSAlert()
             alert.messageText = "\(AppState.displayName) 无法启动"
@@ -53,7 +53,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = makeMainMenu()
         mainWindowController = MainWindowController(app: app)
-        statusItemController = StatusItemController(app: app) { [weak self] in self?.showMainWindow() }
+        statusItemController = StatusItemController(
+            app: app,
+            showWindow: { [weak self] in self?.showMainWindow() },
+            showUpdatePreferences: { [weak self] in self?.mainWindowController?.presentUpdatePreferences() }
+        )
         app.showWindow = { [weak self] in self?.mainWindowController?.present(activate: NSApp.isActive) }
 
         app.session.$state.sink { [weak self] _ in
@@ -69,6 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showMainWindow()
             }
         }.store(in: &sessionCancellables)
+        // 唤醒后补一次到期的后台更新检查；通知可能来自非主线程，显式转回主线程。
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(workspaceDidWake(_:)),
+            name: NSWorkspace.didWakeNotification, object: nil
+        )
         app.start()
     }
 
@@ -91,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func reopenFromAnotherInstance(_ notification: Notification) {
         showMainWindow()
+    }
+
+    @objc nonisolated private func workspaceDidWake(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.app?.checkForAutomaticUpdateIfDue() }
     }
 
     private func showMainWindow() { mainWindowController?.present() }

@@ -5,9 +5,13 @@ SWIFT_VERSION = 6.0
 SWIFT_STRICT_CONCURRENCY = complete
 
 // 常规版使用应用版本，制作试用包时可覆盖 LIANZHOU_RELEASE_VERSION。
-MARKETING_VERSION = 0.2.5
-CURRENT_PROJECT_VERSION = 10
+MARKETING_VERSION = 0.2.6
+CURRENT_PROJECT_VERSION = 11
 LIANZHOU_RELEASE_VERSION = $(MARKETING_VERSION)
+
+// 应用级自动检查更新的新安装默认值。开发和本地构建默认关闭，
+// 只有 package-release.sh 的正式打包产物显式覆盖为 YES。
+LIANZHOU_AUTOMATIC_UPDATE_CHECKS_DEFAULT = NO
 
 // Debug 不启用正式更新公钥。Release 使用 Release.xcconfig 中记录的公钥。
 LIANZHOU_UPDATE_PUBLIC_KEY =

@@ -34,7 +34,7 @@ final class AppState: ObservableObject {
     let loginItem = LoginItem()
     let proxy: SystemProxyController
     let logDirectory: URL
-    let appVersion = UpdateChecker.installedAppVersion()
+    let appVersion: String
 
     /// 应用显示名称由 Info.plist 提供，未配置时回退到产品名。
     static let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "连舟"
@@ -50,7 +50,10 @@ final class AppState: ObservableObject {
     @Published private(set) var isChangingProxy = false
     @Published private(set) var isQuitting = false
     @Published private(set) var isCheckingUpdates = false
+    @Published private(set) var isCheckingUpdatesManually = false
     @Published private(set) var updateResult: UpdateChecker.ApplicationUpdate?
+    @Published private(set) var knownUpdateVersion: String?
+    @Published private(set) var availableAppUpdate: UpdateChecker.AvailableUpdate?
 
     var showWindow: (() -> Void)?
 
@@ -63,6 +66,20 @@ final class AppState: ObservableObject {
     private var appliedAuthenticationMethod: AvailableAuthenticationMethod?
     private var proxyEnableTask: Task<Void, Never>?
     private var coreTask: Task<Void, Never>?
+    private struct UpdateCheckRecord: Codable {
+        let installedVersion: String
+        var nextCheckAt: Date?
+        var rateLimitUntil: Date?
+        var knownVersion: String?
+    }
+
+    private static let updateInterval: TimeInterval = 24 * 60 * 60
+    private static let updateRetryInterval: TimeInterval = 60 * 60
+    private let updateDefaults: UserDefaults?
+    private let updateNow: () -> Date
+    private var updateRecord: UpdateCheckRecord
+    private var automaticUpdateStartAt: Date?
+    private var updateScheduleTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
     private var runningProfile: ConnectionProfile?
     private var connectionID: UUID?
@@ -80,18 +97,32 @@ final class AppState: ObservableObject {
     private static let maximumCachedProfiles = 16
     private static let maximumCachedLogLines = 500
 
-    /// session/store 仅用于测试注入；正常启动使用默认值。
     init(
         directory: URL,
         session injectedSession: ConnectionSession? = nil,
         store injectedStore: ProfileStore? = nil,
-        updateChecker injectedUpdateChecker: UpdateChecker? = nil
+        updateChecker injectedUpdateChecker: UpdateChecker? = nil,
+        updateDefaults: UserDefaults? = nil,
+        updateNow: @escaping () -> Date = Date.init
     ) {
         session = injectedSession ?? ConnectionSession()
         store = injectedStore ?? ProfileStore(directory: directory)
         updateChecker = injectedUpdateChecker ?? UpdateChecker()
+        self.updateDefaults = updateDefaults
+        self.updateNow = updateNow
+        let installedVersion = UpdateChecker.installedAppVersion()
+        appVersion = installedVersion
+        updateRecord = UpdateCheckRecord(installedVersion: installedVersion)
         proxy = SystemProxyController(storageDirectory: directory.appendingPathComponent("SystemProxy", isDirectory: true))
         logDirectory = directory.appendingPathComponent("Logs", isDirectory: true)
+        if let data = updateDefaults?.data(forKey: updateRecordKey),
+           let record = try? JSONDecoder().decode(UpdateCheckRecord.self, from: data),
+           record.installedVersion == appVersion {
+            updateRecord = record
+            if let version = record.knownVersion, UpdateChecker.isNewer(version, than: appVersion) {
+                knownUpdateVersion = version
+            }
+        }
         let logger = AppLogger(directory: logDirectory)
         session.onLog = logger.append
         stateObservation = session.$state.dropFirst().sink { [weak self] _ in
@@ -156,13 +187,16 @@ final class AppState: ObservableObject {
     }
 
     func start(arguments: [String] = CommandLine.arguments) {
+        var normalLaunch = false
         do {
-            if let override = try LegacyINIImporter.previewOverride(arguments: arguments),
-               let entry = override.entries.first(where: { $0.legacyID == override.activeLegacyID }) ?? override.entries.first {
-                profile = entry.profile
-                profileName = entry.name
-                usesLegacyOverride = true
+            if let override = try LegacyINIImporter.previewOverride(arguments: arguments) {
+                if let entry = override.entries.first(where: { $0.legacyID == override.activeLegacyID }) ?? override.entries.first {
+                    profile = entry.profile
+                    profileName = entry.name
+                    usesLegacyOverride = true
+                }
             } else {
+                normalLaunch = true
                 try loadActiveProfile()
             }
         } catch {
@@ -180,7 +214,13 @@ final class AppState: ObservableObject {
             break
         }
         if !store.silentStart || notice != nil { showWindow?() }
-        if !usesLegacyOverride && profile.checkUpdatesOnLaunch { checkUpdates(manually: false) }
+        if normalLaunch {
+            let defaultEnabled = Bundle.main.object(forInfoDictionaryKey: "LianzhouAutomaticUpdateChecksDefault") as? String == "YES"
+            // 存储会保护损坏的索引；单个连接配置不可读则不影响应用级更新。
+            try? store.initializeAutomaticUpdateChecks(defaultForNewInstall: defaultEnabled)
+            automaticUpdateStartAt = updateNow().addingTimeInterval(30)
+            checkForAutomaticUpdateIfDue()
+        }
         if !usesLegacyOverride && profile.connectOnLaunch && proxy.status != .recoveryNeeded {
             if canConnect {
                 connect()
@@ -432,40 +472,105 @@ final class AppState: ObservableObject {
         availableAppUpdate?.appcastURL != nil && updateInstaller.hasPublicKey
     }
 
-    /// 供安装许可和安装动作使用；对外只发布完整检查结果。
-    private var availableAppUpdate: UpdateChecker.AvailableUpdate? {
-        guard case .available(let release) = updateResult else { return nil }
-        return release
+    private var updateRecordKey: String { "updateCheckRecord.\(updateChecker.architecture.rawValue)" }
+
+    private func saveUpdateRecord() {
+        if let data = try? JSONEncoder().encode(updateRecord) {
+            updateDefaults?.set(data, forKey: updateRecordKey)
+        }
     }
 
-    func checkUpdates(manually: Bool = true) {
-        guard !isCheckingUpdates, !isQuitting else { return }
-        isCheckingUpdates = true
-        updateResult = nil
-        updateTask = Task { [self] in
-            defer {
-                isCheckingUpdates = false
-                updateTask = nil
-                finishTerminationIfPossible()
-            }
-            let update = await updateChecker.check(installedAppVersion: appVersion)
-            guard !Task.isCancelled else { return }
-            updateResult = update
+    func setAutomaticUpdateChecksEnabled(_ value: Bool) {
+        perform("保存更新偏好失败") { try store.setAutomaticUpdateChecksEnabled(value) }
+        if !store.automaticUpdateChecksEnabled && !isCheckingUpdatesManually { updateTask?.cancel() }
+        checkForAutomaticUpdateIfDue()
+    }
 
-            guard case .available(let release) = update else { return }
-            let releaseName = "\(Self.displayName) \(release.version)"
-            guard !manually, !isQuitting, notice == nil, session.prompt == nil else { return }
-            if canInstallAvailableAppUpdate {
-                let message = session.isActive
-                    ? "\(releaseName)\n安装时会断开当前 VPN，连舟随后会重新打开。"
-                    : releaseName
-                notice = Notice(title: "有新版本", message: message, actionTitle: "查看并安装更新…",
-                                action: { [weak self] in self?.installAvailableAppUpdate() })
-            } else {
-                notice = Notice(title: "有新版本", message: releaseName, actionTitle: "从 GitHub 下载 DMG",
-                                action: { _ = NSWorkspace.shared.open(release.downloadURL) })
+    /// 启动、计时器和系统唤醒共用到期判断；唤醒时不补发多次检查。
+    func checkForAutomaticUpdateIfDue() {
+        updateScheduleTask?.cancel()
+        updateScheduleTask = nil
+        guard let startAt = automaticUpdateStartAt, store.automaticUpdateChecksEnabled,
+              !isQuitting, !isCheckingUpdates else { return }
+
+        let now = updateNow()
+        let due = max(startAt, updateRecord.nextCheckAt ?? startAt)
+        if due <= now {
+            startUpdateCheck(manually: false)
+        } else {
+            let delay = min(due.timeIntervalSince(now), Self.updateInterval)
+            updateScheduleTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.checkForAutomaticUpdateIfDue()
             }
         }
+    }
+
+    func checkUpdates() {
+        guard !isQuitting else { return }
+        if let until = updateRecord.rateLimitUntil, until > updateNow() {
+            updateResult = .rateLimited(retryAfter: until)
+            return
+        }
+        startUpdateCheck(manually: true)
+    }
+
+    private func startUpdateCheck(manually: Bool) {
+        if manually { isCheckingUpdatesManually = true }
+        // 只有重新开始查询时才清理已过期的限流提示，已知新版独立保留。
+        if manually {
+            updateResult = nil
+        } else if case .rateLimited = updateResult {
+            updateResult = nil
+        }
+        guard !isCheckingUpdates else { return }
+        isCheckingUpdates = true
+        if !manually {
+            // 即使应用在请求中被退出，下次启动也不会立即重试。
+            updateRecord.nextCheckAt = updateNow().addingTimeInterval(Self.updateRetryInterval)
+            saveUpdateRecord()
+        }
+        updateTask = Task { [self] in
+            defer {
+                let needsManualCheck = Task.isCancelled && isCheckingUpdatesManually && !isQuitting
+                isCheckingUpdatesManually = false
+                isCheckingUpdates = false
+                updateTask = nil
+                if needsManualCheck { checkUpdates() }
+                checkForAutomaticUpdateIfDue()
+                finishTerminationIfPossible()
+            }
+            let result = await updateChecker.check(installedAppVersion: appVersion)
+            guard !Task.isCancelled else { return }
+            applyUpdateResult(result)
+        }
+    }
+
+    private func applyUpdateResult(_ result: UpdateChecker.ApplicationUpdate) {
+        let now = updateNow()
+        updateRecord.rateLimitUntil = nil
+        var delay = Self.updateInterval
+        switch result {
+        case .available(let release):
+            availableAppUpdate = release
+            knownUpdateVersion = release.version
+            updateResult = result
+        case .upToDate, .noCompatibleRelease:
+            availableAppUpdate = nil
+            knownUpdateVersion = nil
+            updateResult = result
+        case .rateLimited(let retryAfter):
+            delay = retryAfter.map { max($0.timeIntervalSince(now), 60) } ?? Self.updateRetryInterval
+            updateRecord.rateLimitUntil = now.addingTimeInterval(delay)
+            if isCheckingUpdatesManually { updateResult = result }
+        case .accessDenied, .invalidInstalledVersion, .unavailable:
+            delay = Self.updateRetryInterval
+            if isCheckingUpdatesManually { updateResult = result }
+        }
+        updateRecord.knownVersion = knownUpdateVersion
+        updateRecord.nextCheckAt = now.addingTimeInterval(delay)
+        saveUpdateRecord()
     }
 
     func installAvailableAppUpdate() {
@@ -561,6 +666,8 @@ final class AppState: ObservableObject {
 
     func requestTermination(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         if isQuitting { return .terminateLater }
+        updateScheduleTask?.cancel()
+        updateScheduleTask = nil
         if !session.isActive, !isUsingCoreUtility, !isCheckingUpdates, !isChangingProxy, !ownsProxyChanges {
             clearScratchDirectory()
             return .terminateNow
@@ -584,6 +691,7 @@ final class AppState: ObservableObject {
             }
             terminationReply = nil
             isQuitting = false
+            checkForAutomaticUpdateIfDue()
             reply(false)
             notice = Notice(title: "退出前未能恢复系统代理", message: "可以重试恢复，或保留恢复记录并退出。",
                             actionTitle: "保留记录并退出", action: { [weak self] in

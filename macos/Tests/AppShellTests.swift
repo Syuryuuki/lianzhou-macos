@@ -162,6 +162,74 @@ final class AppShellTests: XCTestCase {
     }
 
     @MainActor
+    func testMainViewNavigationStaysIdleUntilMenuRequestsUpdatePreferences() {
+        let navigation = MainViewNavigation()
+        XCTAssertNil(navigation.updatePreferencesRequest, "普通打开主窗口不应弹出偏好")
+        navigation.showUpdatePreferences()
+        XCTAssertNotNil(navigation.updatePreferencesRequest, "菜单入口必须产生一次真实的偏好请求")
+    }
+
+    @MainActor
+    func testStatusMenuShowsPlainTextUpdateEntryOnlyWhenKnownAndRoutesTheClick() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // 没有缓存过新版本：菜单不出现更新条目。
+        let plainApp = AppState(directory: directory.appendingPathComponent("plain", isDirectory: true))
+        let plainController = StatusItemController(app: plainApp, showWindow: {}, showUpdatePreferences: {})
+        plainController.menuNeedsUpdate(plainController.menu)
+        let plainItems = plainController.menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }
+        let baselineTitles = ["未连接 · 未选择配置", "连接", "显示主界面", "退出连舟"]
+        XCTAssertEqual(plainItems.map(\.title), baselineTitles)
+        XCTAssertFalse(plainItems.contains { $0.title.hasPrefix("发现新版本") })
+
+        // 注入重启缓存版本；状态从注入的 UserDefaults 读取，不碰全局偏好。
+        let suiteName = "AppShellTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let installed = UpdateChecker.installedAppVersion()
+        XCTAssertFalse(installed.isEmpty, "测试宿主应带可识别的应用版本")
+        let knownVersion = "999.999.999"
+        let record: [String: Any] = ["installedVersion": installed, "knownVersion": knownVersion]
+        defaults.set(try JSONSerialization.data(withJSONObject: record),
+                     forKey: "updateCheckRecord.\(UpdateChecker.Architecture.current.rawValue)")
+
+        var windowOpenCount = 0
+        var updateOpenCount = 0
+        let app = AppState(directory: directory.appendingPathComponent("known", isDirectory: true),
+                           updateDefaults: defaults)
+        XCTAssertEqual(app.knownUpdateVersion, knownVersion)
+        let controller = StatusItemController(
+            app: app,
+            showWindow: { windowOpenCount += 1 },
+            showUpdatePreferences: { updateOpenCount += 1 }
+        )
+        let menu = controller.menu
+        func visibleItems() -> [NSMenuItem] { menu.items.filter { !$0.isHidden && !$0.isSeparatorItem } }
+
+        // 有已知新版：只多出一个原生纯文字条目，插在“显示主界面”之前。
+        controller.menuNeedsUpdate(menu)
+        let updated = visibleItems()
+        let expectedTitles = ["未连接 · 未选择配置", "连接", "发现新版本 \(knownVersion)…", "显示主界面", "退出连舟"]
+        XCTAssertEqual(updated.map(\.title), expectedTitles)
+        XCTAssertEqual(updated.count, baselineTitles.count + 1, "更新提示只应新增一个菜单项")
+
+        let updateItem = try XCTUnwrap(updated.first { $0.title == "发现新版本 \(knownVersion)…" })
+        XCTAssertNil(updateItem.image, "更新条目必须是纯文字，不带图标")
+        XCTAssertNil(updateItem.view, "更新条目必须使用原生菜单项")
+        XCTAssertFalse(updateItem.isSeparatorItem)
+        XCTAssertTrue(updateItem.isEnabled)
+        XCTAssertTrue(updated.contains { $0.title == "显示主界面" }, "关键菜单项必须保留")
+        XCTAssertTrue(updated.contains { $0.title == "退出连舟" }, "关键菜单项必须保留")
+        XCTAssertTrue(updated.contains { $0.title == "连接" }, "关键菜单项必须保留")
+
+        // 点击只请求打开“版本与更新”，不直接开窗、不触发安装或浏览器。
+        menu.performActionForItem(at: menu.index(of: updateItem))
+        XCTAssertEqual(updateOpenCount, 1)
+        XCTAssertEqual(windowOpenCount, 0)
+    }
+
+    @MainActor
     func testMinimizingMainWindowKeepsDockIconUntilClose() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
