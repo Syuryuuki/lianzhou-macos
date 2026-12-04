@@ -37,7 +37,7 @@ struct UpdateChecker: Sendable {
         case upToDate
         case noCompatibleRelease
         case accessDenied
-        case rateLimited
+        case rateLimited(retryAfter: Date?)
         case invalidInstalledVersion
         case unavailable
     }
@@ -125,10 +125,10 @@ struct UpdateChecker: Sendable {
                 case 200:
                     break
                 case 429:
-                    return .rateLimited
+                    return .rateLimited(retryAfter: Self.retryAfter(response, now: Date()))
                 case 403 where response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
                     || response.value(forHTTPHeaderField: "Retry-After") != nil:
-                    return .rateLimited
+                    return .rateLimited(retryAfter: Self.retryAfter(response, now: Date()))
                 case 401, 403, 404:
                     return .accessDenied
                 default:
@@ -157,6 +157,29 @@ struct UpdateChecker: Sendable {
         } catch {
             return .unavailable
         }
+    }
+
+    static func isNewer(_ version: String, than installedVersion: String) -> Bool {
+        guard let version = ReleaseVersion(version), let installed = ReleaseVersion(installedVersion) else { return false }
+        return installed < version
+    }
+
+    private static func retryAfter(_ response: HTTPURLResponse, now: Date) -> Date? {
+        let retry = response.value(forHTTPHeaderField: "Retry-After").flatMap { value -> Date? in
+            if let seconds = Int(value), seconds >= 0 {
+                return now.addingTimeInterval(TimeInterval(seconds))
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+            return formatter.date(from: value)
+        }
+        let reset = response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
+            ? response.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(Int.init)
+                      .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            : nil
+        return [retry, reset].compactMap { $0 }.filter { $0 > now }.max()
     }
 
     private static func normalizedTag(_ tag: String) -> String {

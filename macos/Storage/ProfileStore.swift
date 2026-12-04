@@ -40,6 +40,7 @@ final class ProfileStore: ObservableObject {
     @Published private(set) var silentStart = false
     @Published private(set) var lastError: String?
     @Published private(set) var lastImportWarnings: [String] = []
+    @Published private(set) var automaticUpdateChecksEnabled = false
 
     enum StoreError: LocalizedError, Equatable {
         case storageUnavailable(String)
@@ -91,6 +92,9 @@ final class ProfileStore: ObservableObject {
         var activeID: UUID?
         var silentStart = false
         var profiles: [StoredProfile] = []
+        /// 旧索引没有这个字段；nil 表示尚未迁移，false/true 表示已有明确选择。
+        /// 保持 schemaVersion 不变，旧版本应用仍能读取并忽略此字段。
+        var automaticUpdateChecksEnabled: Bool? = nil
     }
 
     private let keychain: any KeychainStoring
@@ -98,6 +102,7 @@ final class ProfileStore: ObservableObject {
     private let profilesDirectory: URL
     private let diagnosticsDirectory: URL
     private var index: NativeIndex
+    private var indexExistedAtLoad = false
     private var isWriteBlocked = false
 
     init(
@@ -116,6 +121,7 @@ final class ProfileStore: ObservableObject {
             try Self.preparePrivateDirectory(resolvedDirectory)
             try Self.preparePrivateDirectory(profilesDirectory)
             if FileManager.default.fileExists(atPath: indexURL.path) {
+                indexExistedAtLoad = true
                 do {
                     let data = try Data(contentsOf: indexURL)
                     let decoded = try JSONDecoder().decode(NativeIndex.self, from: data)
@@ -298,6 +304,30 @@ final class ProfileStore: ObservableObject {
             guard index.silentStart != value else { return }
             var updatedIndex = index
             updatedIndex.silentStart = value
+            try writeIndex(updatedIndex)
+            index = updatedIndex
+            applyPublishedState()
+        } catch {
+            lastError = Self.describe(error)
+            throw error
+        }
+    }
+
+    /// 旧索引只继承一次原活动配置的开关；没有活动配置或存储不可用时保持关闭。
+    func initializeAutomaticUpdateChecks(defaultForNewInstall: Bool) throws {
+        guard !isWriteBlocked, index.automaticUpdateChecksEnabled == nil else { return }
+        let active = index.activeID.flatMap { id in index.profiles.first { $0.id == id } }
+        let enabled = indexExistedAtLoad ? (active?.profile.checkUpdatesOnLaunch ?? false) : defaultForNewInstall
+        try setAutomaticUpdateChecksEnabled(enabled)
+    }
+
+    func setAutomaticUpdateChecksEnabled(_ value: Bool) throws {
+        lastError = nil
+        do {
+            try ensureWritable()
+            guard index.automaticUpdateChecksEnabled != value else { return }
+            var updatedIndex = index
+            updatedIndex.automaticUpdateChecksEnabled = value
             try writeIndex(updatedIndex)
             index = updatedIndex
             applyPublishedState()
@@ -650,6 +680,7 @@ final class ProfileStore: ObservableObject {
             index.profiles.contains(where: { $0.id == id }) ? id : nil
         }
         silentStart = index.silentStart
+        automaticUpdateChecksEnabled = index.automaticUpdateChecksEnabled ?? false
     }
 
     private func profileDirectory(_ id: UUID) -> URL {

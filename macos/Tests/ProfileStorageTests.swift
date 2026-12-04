@@ -751,8 +751,153 @@ final class ProfileStorageTests: XCTestCase {
         let store = ProfileStore(directory: directory, keychain: FakeKeychain())
         XCTAssertTrue(store.profiles.isEmpty)
         XCTAssertNotNil(store.lastError)
+        XCTAssertFalse(store.automaticUpdateChecksEnabled)
+        XCTAssertNoThrow(try store.initializeAutomaticUpdateChecks(defaultForNewInstall: true))
+        XCTAssertFalse(store.automaticUpdateChecksEnabled, "索引损坏时不能开启自动检查更新。")
         XCTAssertThrowsError(try store.save(ConnectionProfile(), name: "新配置"))
         XCTAssertEqual(try Data(contentsOf: indexURL), corrupt, "损坏索引必须原样保留。")
+    }
+
+    @MainActor
+    func testAutomaticUpdateChecksDoesNotEnableWhenStorageUnavailable() throws {
+        let parent = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let blocked = parent.appendingPathComponent("not-a-directory")
+        try Data("file".utf8).write(to: blocked)
+
+        let store = ProfileStore(directory: blocked, keychain: FakeKeychain())
+        XCTAssertNotNil(store.lastError)
+        XCTAssertNoThrow(try store.initializeAutomaticUpdateChecks(defaultForNewInstall: true))
+        XCTAssertFalse(store.automaticUpdateChecksEnabled)
+        XCTAssertEqual(try Data(contentsOf: blocked), Data("file".utf8), "存储不可用时不能改写原路径。")
+    }
+
+    // MARK: - 应用级自动检查更新
+
+    @MainActor
+    func testAutomaticUpdateChecksNewInstallUsesDefaultOnceAndPersists() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let indexURL = directory.appendingPathComponent("profiles.json")
+
+        let store = ProfileStore(directory: directory, keychain: FakeKeychain())
+        XCTAssertFalse(store.automaticUpdateChecksEnabled, "初始化前必须保持关闭。")
+
+        try store.initializeAutomaticUpdateChecks(defaultForNewInstall: true)
+        XCTAssertTrue(store.automaticUpdateChecksEnabled)
+        XCTAssertTrue(
+            try String(contentsOf: indexURL, encoding: .utf8)
+                .contains("\"automaticUpdateChecksEnabled\" : true")
+        )
+
+        // 已有明确值时只发布，不再重新取默认值或活动配置。
+        var profile = ConnectionProfile()
+        profile.server = "legacy-off.example.invalid"
+        let id = try store.save(profile, name: "旧开关关闭", makeActive: true)
+        try store.setConnectionOption(\.checkUpdatesOnLaunch, value: false, id: id)
+        let reopened = ProfileStore(directory: directory, keychain: FakeKeychain())
+        try reopened.initializeAutomaticUpdateChecks(defaultForNewInstall: false)
+        XCTAssertTrue(reopened.automaticUpdateChecksEnabled, "新索引应保留已存值，而不是重新继承活动配置。")
+
+        // 用户关闭后持久，重新启动不能被新安装默认值重新打开。
+        try reopened.setAutomaticUpdateChecksEnabled(false)
+        XCTAssertFalse(reopened.automaticUpdateChecksEnabled)
+        let reopenedAgain = ProfileStore(directory: directory, keychain: FakeKeychain())
+        try reopenedAgain.initializeAutomaticUpdateChecks(defaultForNewInstall: true)
+        XCTAssertFalse(reopenedAgain.automaticUpdateChecksEnabled, "用户关闭后不能被默认值重新开启。")
+
+        // 全新安装默认关闭时也保持关闭。
+        let offDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: offDirectory) }
+        let offStore = ProfileStore(directory: offDirectory, keychain: FakeKeychain())
+        try offStore.initializeAutomaticUpdateChecks(defaultForNewInstall: false)
+        XCTAssertFalse(offStore.automaticUpdateChecksEnabled)
+    }
+
+    @MainActor
+    func testAutomaticUpdateChecksMigratesActiveProfileWithoutLaterOverride() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = ProfileStore(directory: directory, keychain: FakeKeychain())
+
+        var enabled = ConnectionProfile()
+        enabled.server = "enabled.example.invalid"
+        let enabledID = try writer.save(enabled, name: "开启", makeActive: true)
+        var disabled = ConnectionProfile()
+        disabled.server = "disabled.example.invalid"
+        let disabledID = try writer.save(disabled, name: "关闭")
+        try writer.setConnectionOption(\.checkUpdatesOnLaunch, value: true, id: enabledID)
+        try writer.setConnectionOption(\.checkUpdatesOnLaunch, value: false, id: disabledID)
+        XCTAssertEqual(writer.activeID, enabledID)
+        XCTAssertFalse(
+            try String(
+                contentsOf: directory.appendingPathComponent("profiles.json"),
+                encoding: .utf8
+            ).contains("automaticUpdateChecksEnabled"),
+            "迁移前应保持旧索引格式。"
+        )
+
+        // 旧索引没有应用级字段：迁移只继承活动配置的旧开关。
+        let migrated = ProfileStore(directory: directory, keychain: FakeKeychain())
+        try migrated.initializeAutomaticUpdateChecks(defaultForNewInstall: false)
+        XCTAssertTrue(migrated.automaticUpdateChecksEnabled)
+
+        // 切换活动配置、重复初始化都不覆盖已迁移的值。
+        try migrated.select(disabledID)
+        XCTAssertTrue(migrated.automaticUpdateChecksEnabled)
+        try migrated.initializeAutomaticUpdateChecks(defaultForNewInstall: false)
+        XCTAssertTrue(migrated.automaticUpdateChecksEnabled)
+
+        // 旧字段继续保留在索引里，导入读取逻辑不受影响。
+        let indexText = try String(
+            contentsOf: directory.appendingPathComponent("profiles.json"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(indexText.contains("\"checkUpdatesOnLaunch\""))
+    }
+
+    @MainActor
+    func testAutomaticUpdateChecksOldIndexWithoutEnabledActiveStaysOff() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = ProfileStore(directory: directory, keychain: FakeKeychain())
+        var profile = ConnectionProfile()
+        profile.server = "old.example.invalid"
+        let id = try writer.save(profile, name: "旧配置", makeActive: true)
+        try writer.setConnectionOption(\.checkUpdatesOnLaunch, value: false, id: id)
+
+        let migrated = ProfileStore(directory: directory, keychain: FakeKeychain())
+        try migrated.initializeAutomaticUpdateChecks(defaultForNewInstall: true)
+        XCTAssertFalse(
+            migrated.automaticUpdateChecksEnabled,
+            "已有旧索引时应继承活动配置，而不是使用新安装默认值。"
+        )
+
+        // 旧索引存在但没有活动配置：按关闭处理，也不回退到新安装默认值。
+        try writer.remove(id)
+        let noActive = ProfileStore(directory: directory, keychain: FakeKeychain())
+        try noActive.initializeAutomaticUpdateChecks(defaultForNewInstall: true)
+        XCTAssertFalse(noActive.automaticUpdateChecksEnabled)
+    }
+
+    @MainActor
+    func testAutomaticUpdateChecksIsNotOverriddenByLegacyImport() throws {
+        let fixture = try makeLegacyFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ProfileStore(directory: directory, keychain: FakeKeychain())
+        try store.initializeAutomaticUpdateChecks(defaultForNewInstall: false)
+
+        // 单文件旧配置的 CheckUpdateAfterStart=true，导入后成为活动配置，
+        // 应用级开关仍保持用户已确定的值，同时旧字段照常导入。
+        let preview = try LegacyINIImporter.preview(
+            url: fixture.root.appendingPathComponent("config.ini")
+        )
+        try store.importLegacy(preview, rememberCredentials: false, copyDeviceData: false)
+        let activeID = try XCTUnwrap(store.activeID)
+        XCTAssertTrue(try store.load(activeID).checkUpdatesOnLaunch, "导入仍需读取旧字段。")
+        XCTAssertFalse(store.automaticUpdateChecksEnabled)
     }
 
     // MARK: - Fixture 与辅助

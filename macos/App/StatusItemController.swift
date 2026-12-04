@@ -10,13 +10,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let connectionEntry = NSMenuItem()
     private let profileEntry = NSMenuItem(title: "切换配置", action: nil, keyEquivalent: "")
     private let profileMenu = NSMenu()
+    /// 只有存在已知新版本时才显示的原生纯文字条目，不设图标、不设自定义视图。
+    private let updateEntry = NSMenuItem()
     private let showWindowHandler: () -> Void
+    private let showUpdatePreferencesHandler: (() -> Void)?
     private var lastLeftClick: TimeInterval?
     private var connectingTimer: Timer?
 
-    init(app: AppState, showWindow: @escaping () -> Void) {
+    init(app: AppState, showWindow: @escaping () -> Void, showUpdatePreferences: (() -> Void)? = nil) {
         self.app = app
         self.showWindowHandler = showWindow
+        showUpdatePreferencesHandler = showUpdatePreferences
         super.init()
 
         menu.autoenablesItems = false
@@ -33,6 +37,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         Self.setIcon("arrow.left.arrow.right", on: profileEntry)
         menu.addItem(profileEntry)
         menu.addItem(.separator())
+        updateEntry.target = self
+        updateEntry.action = #selector(openUpdatePreferences(_:))
+        updateEntry.isHidden = true
+        menu.addItem(updateEntry)
         menu.addItem(item("显示主界面", action: #selector(showWindow(_:)), symbol: "macwindow"))
         menu.addItem(item("退出连舟", action: #selector(quitApplication(_:)), symbol: "door.left.hand.open"))
 
@@ -82,6 +90,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     func refresh() {
+        refreshUpdateEntry()
         let state = app.selectedConnectionState
         let presentation = ConnectionStatusPresentation(state: state)
         let name = app.profileName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,6 +133,18 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 .font: NSFont.systemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .semibold),
             ]) : nil
         }
+    }
+
+    /// 菜单每次打开前从 AppState 读取已校验的已知新版本；没有版本时隐藏条目。
+    private func refreshUpdateEntry() {
+        let version = app.knownUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isAvailable = !version.isEmpty
+        updateEntry.title = isAvailable ? "发现新版本 \(version)…" : ""
+        updateEntry.isHidden = !isAvailable
+        updateEntry.isEnabled = isAvailable
+        // 纯文字原生条目：既不加图标，也不挂自定义视图。
+        updateEntry.image = nil
+        updateEntry.view = nil
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -272,6 +293,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     @objc private func showWindow(_ sender: Any?) { showWindowHandler() }
+    @objc private func openUpdatePreferences(_ sender: Any?) {
+        // 菜单入口只请求打开主窗口的「版本与更新」，不触发安装，也不打开浏览器。
+        if let showUpdatePreferencesHandler {
+            showUpdatePreferencesHandler()
+        } else {
+            showWindowHandler()
+        }
+    }
     @objc private func connect(_ sender: Any?) { app.connect() }
     @objc private func disconnect(_ sender: Any?) { app.disconnect() }
     @objc private func quitApplication(_ sender: Any?) { NSApp.terminate(nil) }

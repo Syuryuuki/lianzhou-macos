@@ -22,6 +22,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LianzhouAutomaticUpdateChecksDefault</key>
+	<string>$(LIANZHOU_AUTOMATIC_UPDATE_CHECKS_DEFAULT)</string>
 	<key>LianzhouReleaseVersion</key>
 	<string>$(LIANZHOU_RELEASE_VERSION)</string>
 	<key>LSApplicationCategoryType</key>

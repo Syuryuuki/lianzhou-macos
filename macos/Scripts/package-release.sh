@@ -71,6 +71,7 @@ BUILD_OPTIONS=(
     -clonedSourcePackagesDirPath "$OUT/work/packages"
     -onlyUsePackageVersionsFromResolvedFile
     CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO
+    LIANZHOU_AUTOMATIC_UPDATE_CHECKS_DEFAULT=YES
 )
 if [ -n "$VERSION" ]; then
     BUILD_OPTIONS+=("LIANZHOU_RELEASE_VERSION=$VERSION")
